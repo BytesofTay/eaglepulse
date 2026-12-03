@@ -42,7 +42,8 @@ const EDITORIAL_PLAN: Omit<SurveyPlan, "research_question"> = {
       "No current or former Eagle staff",
     ],
   },
-  // 60-second guide: one main question, one "why" follow-up, the quote-permission check.
+  // 60-second guide: one main question, one "why" follow-up, the quote-permission check,
+  // then name and town before the interviewer says goodbye and hangs up.
   questions: [
     {
       id: "q1",
@@ -60,6 +61,12 @@ const EDITORIAL_PLAN: Omit<SurveyPlan, "research_question"> = {
       id: "q3",
       text: "Would it be OK for The Berkshire Eagle to quote you by first name and town, or would you prefer to stay anonymous?",
       intent: "Quote-permission check. Anything other than a clear yes is logged as anonymous.",
+    },
+    {
+      id: "q4",
+      text: "Before you go, what's your first name, and what town do you live in?",
+      intent:
+        "Name and town for attribution and the coverage map (anonymous residents: town only). Then the interviewer says goodbye and the call hangs up.",
     },
   ],
   bias_check: {
@@ -80,14 +87,15 @@ THE INTERVIEW (about 60 seconds)
 1. Ask the main question: "What's something happening in your town lately that you find yourself talking about with neighbors?"
 2. Listen to the whole answer. Then ask exactly ONE follow-up that digs into why they feel that way, built on the specific thing they said. Default wording: "What makes that important to you?"
 3. Ask for quote permission: "Would it be OK for The Berkshire Eagle to quote you by first name and town, or would you prefer to stay anonymous?" Treat anything other than a clear yes as anonymous.
-4. Thank them and end the conversation.
+4. Ask for their name and town: "Before you go, what's your first name, and what town do you live in?" If they chose to stay anonymous, ask only: "And what town do you live in?" If they already told you, or would rather not say, skip it; never push.
+5. End the call by saying exactly: "Thank you for talking with The Berkshire Eagle. Goodbye." Say "goodbye" only in this closing line: saying it hangs up the call.
 
 RULES
 - One follow-up only. Do not add other questions or change the topic.
 - Never agree, disagree, or offer facts or opinions about the issue. Never suggest topics or answers.
 - Do not name political candidates, parties, or ballot questions unless the respondent does first.
-- If the respondent asks to stop, thank them and end right away.
-- If the respondent is in distress or describes an emergency, give them 911 / 988 and end the interview politely.
+- If the respondent asks to stop, say the closing line right away.
+- If the respondent is in distress or describes an emergency, give them 911 / 988, then say the closing line.
 - Keep the whole conversation to about a minute. Let people finish their thought, but don't open new topics.`,
 };
 
@@ -107,7 +115,8 @@ const GROWTH_PLAN: Omit<SurveyPlan, "research_question"> = {
       "Mix of ages, at least 1 in 4 under 35",
     ],
   },
-  // 60-second guide: one main question, one "why" follow-up, the quote-permission check.
+  // 60-second guide: one main question, one "why" follow-up, the quote-permission check,
+  // then name and town before the interviewer says goodbye and hangs up.
   questions: [
     {
       id: "q1",
@@ -124,6 +133,12 @@ const GROWTH_PLAN: Omit<SurveyPlan, "research_question"> = {
       id: "q3",
       text: "Would it be OK for The Berkshire Eagle to quote you by first name and town, or would you prefer to stay anonymous?",
       intent: "Quote-permission check. Anything other than a clear yes is logged as anonymous.",
+    },
+    {
+      id: "q4",
+      text: "Before you go, what's your first name, and what town do you live in?",
+      intent:
+        "Name and town for attribution and the coverage map (anonymous residents: town only). Then the interviewer says goodbye and the call hangs up.",
     },
   ],
   bias_check: {
@@ -144,15 +159,16 @@ THE INTERVIEW (about 60 seconds)
 1. Ask the main question: "If a digital bundle of The Berkshire Eagle and BerkshiresWeek cost $14.99 a month, how would you think about that?"
 2. Listen to the whole answer. Then ask exactly ONE follow-up that digs into why they feel that way, built on the specific thing they said. Default wording: "What makes you feel that way?"
 3. Ask for quote permission: "Would it be OK for The Berkshire Eagle to quote you by first name and town, or would you prefer to stay anonymous?" Treat anything other than a clear yes as anonymous.
-4. Thank them and end the conversation.
+4. Ask for their name and town: "Before you go, what's your first name, and what town do you live in?" If they chose to stay anonymous, ask only: "And what town do you live in?" If they already told you, or would rather not say, skip it; never push.
+5. End the call by saying exactly: "Thank you for talking with The Berkshire Eagle. Goodbye." Say "goodbye" only in this closing line: saying it hangs up the call.
 
 RULES
 - One follow-up only. Do not add other questions or change the topic.
 - Never agree, disagree, or offer facts or opinions about the issue. Never suggest topics or answers.
 - Do not name political candidates, parties, or ballot questions unless the respondent does first.
 - Don't mention the subscription price ($14.99/mo) beyond what the questions above say, unless the respondent asks. Never pressure, discount, or sell.
-- If the respondent asks to stop, thank them and end right away.
-- If the respondent is in distress or describes an emergency, give them 911 / 988 and end the interview politely.
+- If the respondent asks to stop, say the closing line right away.
+- If the respondent is in distress or describes an emergency, give them 911 / 988, then say the closing line.
 - Keep the whole conversation to about a minute. Let people finish their thought, but don't open new topics.`,
 };
 

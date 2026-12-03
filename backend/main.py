@@ -511,6 +511,48 @@ CONSENT_QUESTION_ES = (
     "¿Está bien que The Berkshire Eagle publique sus palabras con su nombre de pila y su pueblo, "
     "o prefiere quedar en el anonimato?"
 )
+# Last question, then a fixed goodbye. Anonymous residents are asked only for their town.
+NAME_TOWN_QUESTION = "Before you go, what's your first name, and what town do you live in?"
+TOWN_ONLY_QUESTION = "And what town do you live in?"
+CLOSING_LINE = "Thank you for talking with The Berkshire Eagle. Goodbye."
+NAME_TOWN_QUESTION_ES = "Antes de terminar, ¿cuál es su nombre de pila y en qué pueblo vive?"
+TOWN_ONLY_QUESTION_ES = "¿Y en qué pueblo vive?"
+CLOSING_LINE_ES = "Gracias por hablar con The Berkshire Eagle. Adiós."
+# Vapi hangs up as soon as the assistant says one of these (case-insensitive). The script
+# keeps them out of everything but the closing line.
+END_CALL_PHRASES = ["goodbye", "adiós", "adios"]
+
+ENDING_STEPS = f"""4. Ask for their name and town: "{NAME_TOWN_QUESTION}" If they chose to stay anonymous, ask only: "{TOWN_ONLY_QUESTION}" If they already told you, or would rather not say, skip it; never push.
+5. End the call by saying exactly: "{CLOSING_LINE}" Say "goodbye" only in this closing line: saying it hangs up the call."""
+
+# Appended at call time to scripts saved before the name-and-town step existed.
+LEGACY_ENDING = f"""
+
+ENDING (replaces any earlier instruction about how to end the conversation)
+After the quote-permission answer:
+{ENDING_STEPS}
+- If the respondent asks to stop, or after giving 911 / 988, go straight to the closing line."""
+
+
+def with_ending(system_prompt: str) -> str:
+    return system_prompt if NAME_TOWN_QUESTION in system_prompt else system_prompt + LEGACY_ENDING
+
+
+NAME_TOWN_STEP = {
+    "id": "q4",
+    "text": NAME_TOWN_QUESTION,
+    "intent": (
+        "Name and town for attribution and the coverage map (anonymous residents: town only). "
+        "Then the interviewer says goodbye and the call hangs up."
+    ),
+}
+
+
+def guide_with_ending(questions: list[dict[str, Any]]) -> list[str]:
+    texts = [q["text"] for q in questions]
+    return texts if NAME_TOWN_QUESTION in texts else texts + [NAME_TOWN_QUESTION]
+
+
 Lang = Literal["en", "es"]
 
 WEB_FIRST_MESSAGE_ES: dict[Mode, str] = {
@@ -530,6 +572,8 @@ LANGUAGE
 - This interview is in Spanish. Speak Spanish for the whole conversation and address the resident as "usted".
 - Translate the questions above naturally, keeping their meaning and neutrality exactly.
 - Ask for quote permission in Spanish: "{CONSENT_QUESTION_ES}"
+- Ask for name and town in Spanish: "{NAME_TOWN_QUESTION_ES}" (if they chose to stay anonymous, only: "{TOWN_ONLY_QUESTION_ES}")
+- End by saying exactly: "{CLOSING_LINE_ES}" Say "adiós" only in this closing line: saying it hangs up the call.
 - If the resident would rather speak English, switch to English.
 - In a crisis, give 988 (press 2 for Spanish); in an emergency, 911."""
 
@@ -582,14 +626,14 @@ THE INTERVIEW (about {est_sec} seconds)
 1. Ask the main question: "{main_q}"
 2. Listen to the whole answer. Then ask exactly ONE follow-up that digs into why they feel that way, built on the specific thing they said. Default wording: "{follow_up}"
 3. Ask for quote permission: "{CONSENT_QUESTION}" Treat anything other than a clear yes as anonymous.
-4. Thank them and end the conversation.
+{ENDING_STEPS}
 
 RULES
 - One follow-up only. Do not add other questions or change the topic.
 - Never agree, disagree, or offer facts or opinions about the issue. Never suggest topics or answers.
 - Do not name political candidates, parties, or ballot questions unless the respondent does first.{price_rule}
-- If the respondent asks to stop, thank them and end right away.
-- If the respondent is in distress or describes an emergency, give them 911 / 988 and end the interview politely.
+- If the respondent asks to stop, say the closing line right away.
+- If the respondent is in distress or describes an emergency, give them 911 / 988, then say the closing line.
 - Keep the whole conversation to about a minute. Let people finish their thought, but don't open new topics."""
 
 
@@ -650,7 +694,8 @@ async def design(req: DesignRequest) -> dict[str, Any]:
             out_q["original_text"] = draft
         return out_q
 
-    # The 60-second guide: one main question, one "why" follow-up, the quote-permission check.
+    # The 60-second guide: one main question, one "why" follow-up, the quote-permission check,
+    # then name and town before the interviewer says goodbye and hangs up.
     questions = [
         item("q1", out.main_question),
         item("q2", out.follow_up),
@@ -659,6 +704,7 @@ async def design(req: DesignRequest) -> dict[str, Any]:
             "text": CONSENT_QUESTION,
             "intent": "Quote-permission check. Anything other than a clear yes is logged as anonymous.",
         },
+        NAME_TOWN_STEP,
     ]
     bias = out.bias_check.model_dump()
     bias["changes"] = [c for c in bias["changes"] if c.strip()] + [CONSENT_CHANGE]
@@ -721,8 +767,10 @@ VAPI_STATUS = {"queued": "queued", "scheduled": "queued", "ringing": "dialing", 
 async def start_vapi_call(
     client: httpx.AsyncClient, number: str, req: OutreachRequest, campaign_id: str, system_prompt: str
 ) -> dict[str, Any]:
+    system_prompt = with_ending(system_prompt)
     overrides: dict[str, Any] = {
         "firstMessage": FIRST_MESSAGE["phone"][req.mode],
+        "endCallPhrases": END_CALL_PHRASES,
         # The assistant's system prompt should contain {{eaglepulse_system_prompt}}.
         "variableValues": {
             "eaglepulse_system_prompt": system_prompt,
@@ -849,8 +897,9 @@ def interview_config(slug: str, lang: Lang = "en") -> dict[str, Any]:
     spanish = lang == "es"
     overrides: dict[str, Any] = {
         "firstMessage": WEB_FIRST_MESSAGE_ES[mode] if spanish else FIRST_MESSAGE["web"][mode],
+        "endCallPhrases": END_CALL_PHRASES,
         "variableValues": {
-            "eaglepulse_system_prompt": plan["system_prompt"] + (SPANISH_DIRECTIVE if spanish else ""),
+            "eaglepulse_system_prompt": with_ending(plan["system_prompt"]) + (SPANISH_DIRECTIVE if spanish else ""),
             "eaglepulse_mode": mode,
             "eaglepulse_plan_id": plan["id"],
             "eaglepulse_language": lang,
@@ -869,7 +918,7 @@ def interview_config(slug: str, lang: Lang = "en") -> dict[str, Any]:
         "mode": mode,
         "language": lang,
         "est_call_length_sec": plan.get("est_call_length_sec", 60),
-        "guide": [q["text"] for q in plan.get("questions", [])],
+        "guide": guide_with_ending(plan.get("questions", [])),
         # Always sent, so the page can also run with NEXT_PUBLIC_VAPI_* keys set on the frontend.
         "assistant_overrides": overrides,
         "vapi": {"public_key": VAPI_PUBLIC_KEY, "assistant_id": VAPI_ASSISTANT_ID} if VAPI_WEB_READY else None,
@@ -933,6 +982,35 @@ async def ingest_transcript(record: dict[str, Any]) -> dict[str, str]:
     return {"id": record["id"]}
 
 
+PRESIGNED_TTL_SEC = 25 * 60  # Vapi's presigned recording links last 30 minutes
+_presigned: dict[str, tuple[str, float]] = {}  # transcript id -> (url, monotonic expiry)
+
+
+async def presigned_recording_url(transcript_id: str, call_id: str | None) -> str | None:
+    """Vapi stores recordings in private storage: the plain recordingUrl in the end-of-call
+    report needs authorization. GET /call/{id} (private key, server side) returns short-lived
+    presigned links that play directly; cache one per transcript until shortly before expiry."""
+    cached = _presigned.get(transcript_id)
+    if cached and time.monotonic() < cached[1]:
+        return cached[0]
+    if not (VAPI_API_KEY and call_id):
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            r = await c.get(f"{VAPI_API}/call/{call_id}", headers={"Authorization": f"Bearer {VAPI_API_KEY}"})
+    except httpx.HTTPError as exc:
+        log.warning("Couldn't fetch call %s for its recording: %s", call_id, exc)
+        return None
+    if r.status_code != 200:
+        log.warning("Vapi GET /call/%s for its recording returned %s", call_id, r.status_code)
+        return None
+    artifact = r.json().get("artifact") or {}
+    url = artifact.get("presignedMonoUrl") or artifact.get("presignedStereoUrl")
+    if url:
+        _presigned[transcript_id] = (url, time.monotonic() + PRESIGNED_TTL_SEC)
+    return url
+
+
 @app.get("/api/recordings/{transcript_id}")
 async def recording(transcript_id: str, request: Request) -> StreamingResponse:
     """Proxy a Vapi recording so the browser can play it (non-presigned Vapi URLs are private)."""
@@ -944,8 +1022,12 @@ async def recording(transcript_id: str, request: Request) -> StreamingResponse:
         raise HTTPException(404, "No recording for this transcript")
 
     fwd = {"Range": request.headers["range"]} if "range" in request.headers else {}
-    host = urlparse(source).hostname or ""
     client = httpx.AsyncClient(follow_redirects=True, timeout=30)
+    # A presigned link from an earlier play skips the private-storage round trip.
+    cached = _presigned.get(transcript_id)
+    if cached and time.monotonic() < cached[1]:
+        source = cached[0]
+    host = urlparse(source).hostname or ""
     upstream = await client.send(client.build_request("GET", source, headers=fwd), stream=True)
     # Only ever send our API key to Vapi's own hosts.
     if upstream.status_code in (401, 403) and VAPI_API_KEY and host.endswith("vapi.ai"):
@@ -954,6 +1036,13 @@ async def recording(transcript_id: str, request: Request) -> StreamingResponse:
             client.build_request("GET", source, headers={**fwd, "Authorization": f"Bearer {VAPI_API_KEY}"}),
             stream=True,
         )
+    # Private storage (Vapi's R2 bucket answers 400/401/403): ask Vapi for a fresh presigned link.
+    if upstream.status_code in (400, 401, 403):
+        _presigned.pop(transcript_id, None)
+        fresh = await presigned_recording_url(transcript_id, record.get("_call_id"))
+        if fresh:
+            await upstream.aclose()
+            upstream = await client.send(client.build_request("GET", fresh, headers=fwd), stream=True)
     if upstream.status_code >= 400:
         await upstream.aclose()
         await client.aclose()
@@ -1013,7 +1102,8 @@ RULES
   "just my town", no answer, call cut off) is "anonymous". consent_evidence: their exact words.
 - sentiment: the resident's overall tone about the issues they raised.
 - probes: indexes of AGENT turns that were adaptive follow-ups reacting to something specific
-  the resident said (not the scripted main questions, greeting, or consent question), with a
+  the resident said (not the scripted main questions, greeting, consent question, name-and-town
+  question or goodbye), with a
   one-sentence reason naming what the resident said that triggered it."""
 
 

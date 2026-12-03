@@ -71,6 +71,22 @@ const CONSENT_Q: Record<Language, string> = {
   es: "¿Está bien que The Berkshire Eagle publique sus palabras con su nombre de pila y su pueblo, o prefiere quedar en el anonimato?",
 };
 
+/** The last question and the goodbye; mirrors NAME_TOWN_QUESTION etc. in backend/main.py. */
+const NAME_TOWN_Q: Record<Language, string> = {
+  en: "Before you go, what's your first name, and what town do you live in?",
+  es: "Antes de terminar, ¿cuál es su nombre de pila y en qué pueblo vive?",
+};
+const TOWN_ONLY_Q: Record<Language, string> = {
+  en: "And what town do you live in?",
+  es: "¿Y en qué pueblo vive?",
+};
+const CLOSING: Record<Language, string> = {
+  en: "Thank you for talking with The Berkshire Eagle. Goodbye.",
+  es: "Gracias por hablar con The Berkshire Eagle. Adiós.",
+};
+/** Vapi hangs up when the interviewer says one of these (mirrors END_CALL_PHRASES). */
+const END_CALL_PHRASES = ["goodbye", "adiós", "adios"];
+
 const WEB_GREETING: Record<Language, Record<Mode, string>> = {
   en: {
     editorial:
@@ -93,6 +109,8 @@ LANGUAGE
 - This interview is in Spanish. Speak Spanish for the whole conversation and address the resident as "usted".
 - Translate the questions above naturally, keeping their meaning and neutrality exactly.
 - Ask for quote permission in Spanish: "${CONSENT_Q.es}"
+- Ask for name and town in Spanish: "${NAME_TOWN_Q.es}" (if they chose to stay anonymous, only: "${TOWN_ONLY_Q.es}")
+- End by saying exactly: "${CLOSING.es}" Say "adiós" only in this closing line: saying it hangs up the call.
 - If the resident would rather speak English, switch to English.
 - In a crisis, give 988 (press 2 for Spanish); in an emergency, 911.`;
 
@@ -117,7 +135,8 @@ const COPY = {
         You&apos;ll talk with an <strong>AI interviewer</strong>, not a person.
       </>
     ),
-    pointTime: (d: string) => `About ${d}: one question, then one follow-up about why you feel that way.`,
+    pointTime: (d: string) =>
+      `About ${d}: one question, one follow-up about why you feel that way, then your first name and town.`,
     pointRecord: "The conversation is recorded so reporters can check quotes against your own words.",
     pointChoice: "At the end, you choose: quoted by first name and town, or kept anonymous.",
     startDemo: "Start 60-second demo",
@@ -177,7 +196,8 @@ const COPY = {
         Va a hablar con un <strong>entrevistador de inteligencia artificial</strong>, no con una persona.
       </>
     ),
-    pointTime: (d: string) => `Unos ${d}: una pregunta y luego otra sobre por qué piensa así.`,
+    pointTime: (d: string) =>
+      `Unos ${d}: una pregunta, otra sobre por qué piensa así, y luego su nombre y su pueblo.`,
     pointRecord: "La conversación se graba para que los periodistas puedan verificar las citas con sus propias palabras.",
     pointChoice:
       "Al final, usted decide: que publiquemos sus palabras con su nombre de pila y su pueblo, o que quede en el anonimato.",
@@ -216,7 +236,7 @@ const COPY = {
   },
 } satisfies Record<Language, unknown>;
 
-/** Fictional demo conversations in the 60-second shape: question, why, consent. */
+/** Fictional demo conversations in the 60-second shape: question, why, consent, name and town, goodbye. */
 const SIMULATION: Record<Language, Record<Mode, Line[]>> = {
   en: {
     editorial: [
@@ -227,8 +247,10 @@ const SIMULATION: Record<Language, Record<Mode, Line[]>> = {
       { role: "agent", text: "What makes that important to you?" },
       { role: "you", text: "The school bus detours around it now, so my daughter is on the bus forty minutes each way." },
       { role: "agent", text: CONSENT_Q.en },
-      { role: "you", text: "First name is fine. Dana, from Cheshire." },
-      { role: "agent", text: "Thank you, Dana. That's everything. Have a good day." },
+      { role: "you", text: "Yes, that's fine." },
+      { role: "agent", text: NAME_TOWN_Q.en },
+      { role: "you", text: "Dana, from Cheshire." },
+      { role: "agent", text: CLOSING.en },
     ],
     growth: [
       { role: "agent", text: WEB_GREETING.en.growth },
@@ -238,8 +260,10 @@ const SIMULATION: Record<Language, Record<Mode, Line[]>> = {
       { role: "agent", text: "What makes you feel that way?" },
       { role: "you", text: "We're only up here May through October. I'd pay if I could pause it for the winter." },
       { role: "agent", text: CONSENT_Q.en },
-      { role: "you", text: "Just say a Lenox reader." },
-      { role: "agent", text: "Understood, you'll stay anonymous. Thank you, that's everything." },
+      { role: "you", text: "I'd rather stay anonymous." },
+      { role: "agent", text: TOWN_ONLY_Q.en },
+      { role: "you", text: "Lenox." },
+      { role: "agent", text: CLOSING.en },
     ],
   },
   es: {
@@ -251,8 +275,10 @@ const SIMULATION: Record<Language, Record<Mode, Line[]>> = {
       { role: "agent", text: "¿Por qué es importante eso para usted?" },
       { role: "you", text: "Porque no tengo carro, y pagar un taxi tres noches por semana me cuesta casi un día de trabajo al mes." },
       { role: "agent", text: CONSENT_Q.es },
-      { role: "you", text: "Sí, está bien. Me llamo Rosa, de Pittsfield." },
-      { role: "agent", text: "Gracias, Rosa. Eso es todo. Que tenga un buen día." },
+      { role: "you", text: "Sí, está bien." },
+      { role: "agent", text: NAME_TOWN_Q.es },
+      { role: "you", text: "Rosa, de Pittsfield." },
+      { role: "agent", text: CLOSING.es },
     ],
     growth: [
       { role: "agent", text: WEB_GREETING.es.growth },
@@ -263,7 +289,9 @@ const SIMULATION: Record<Language, Record<Mode, Line[]>> = {
       { role: "you", text: "Si hubiera algunas noticias en español, para mis papás, sí pagaría." },
       { role: "agent", text: CONSENT_Q.es },
       { role: "you", text: "Mejor anónimo, por favor." },
-      { role: "agent", text: "Entendido, queda en el anonimato. Gracias, eso es todo." },
+      { role: "agent", text: TOWN_ONLY_Q.es },
+      { role: "you", text: "Great Barrington." },
+      { role: "agent", text: CLOSING.es },
     ],
   },
 };
@@ -279,6 +307,7 @@ function offlineConfig(slug: string, lang: Language): InterviewConfig {
     est_call_length_sec: plan.est_call_length_sec,
     assistant_overrides: {
       firstMessage: WEB_GREETING[lang][mode],
+      endCallPhrases: END_CALL_PHRASES,
       variableValues: {
         eaglepulse_system_prompt: plan.system_prompt + (lang === "es" ? SPANISH_DIRECTIVE : ""),
         eaglepulse_mode: mode,

@@ -19,6 +19,11 @@ with `gemini-3.5-flash-lite` as an automatic fallback) · Vapi web and phone int
 2. **One follow-up** that asks *why* the resident feels that way (adapted to what they said).
 3. **A quote-permission check:** "Would it be OK for The Berkshire Eagle to quote you by
    first name and town, or would you prefer to stay anonymous?"
+4. **Name and town:** "Before you go, what's your first name, and what town do you live
+   in?" Residents who chose to stay anonymous are asked only for their town.
+5. **Goodbye and hang up:** the interviewer says "Thank you for talking with The Berkshire
+   Eagle. Goodbye." and Vapi ends the call on that word (`endCallPhrases`, sent with each
+   call; "Adiós" in Spanish). Plans saved before this step get it added when a call starts.
 
 Every interview script tells residents they're talking to an AI, and gives 911 / 988
 if someone is in danger or crisis.
