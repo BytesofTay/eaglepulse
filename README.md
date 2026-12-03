@@ -1,36 +1,32 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# EaglePulse
 
-## Getting Started
-
-First, run the development server:
+Autonomous Voice AI community-listening and market-research desk for *The Berkshire Eagle*.
+Next.js 15 (App Router) · TypeScript · Tailwind CSS v4 · lucide-react.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run dev        # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+**Demo shortcuts:** click **Load Demo Data** in the header, or open
+`/?demo=1&mode=growth&tab=brief` (`mode`: editorial|growth, `tab`: design|transcripts|brief).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Backend contract
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Set `NEXT_PUBLIC_API_URL` (default `http://localhost:8000`). See `.env.example`.
+All calls live in `src/lib/api.ts`; each one falls back to Berkshire County mock data
+(`src/lib/mockData.ts`) when the backend is unreachable (2.5s timeout) and the footer
+shows **Demo Mode (Mock Backend)**.
 
-## Learn More
+| Method | Path | Body | Returns |
+| --- | --- | --- | --- |
+| GET | `/api/health` | – | any 2xx |
+| POST | `/api/design` | `{ research_question, mode }` | `SurveyPlan` |
+| POST | `/api/outreach/call` | `{ phone_numbers, plan_id, mode, system_prompt }` | `OutreachResponse` |
+| GET | `/api/transcripts?mode=` | – | `TranscriptRecord[]` |
+| POST | `/api/synthesize` | `{ mode, transcript_ids }` | `SynthesisReport` (`EditorialReport \| GrowthReport`, keyed by `mode`) |
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Audio: when `recording_url` is set, transcripts use a native `<audio controls>` player
+(click a turn timestamp to seek) and quote cards play exactly `[clip_start, clip_end]`.
+Without a recording, the UI shows a labelled preview timeline and reads quotes with
+browser speech synthesis ("Synth preview").
