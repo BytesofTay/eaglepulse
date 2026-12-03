@@ -16,8 +16,11 @@ import {
 } from "./mockData";
 import { templateAudioBrief } from "./audioBrief";
 
-export const API_URL =
-  process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+/**
+ * Backend base URL. "/" means this site itself: requests go to /api/* and the
+ * rewrite in next.config.ts forwards them to the backend (one public tunnel).
+ */
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
 
 /** Public URL respondents use for /interview links. Empty = wherever the dashboard is served. */
 export const INTERVIEW_BASE_URL = process.env.NEXT_PUBLIC_INTERVIEW_BASE_URL || "";

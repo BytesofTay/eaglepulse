@@ -280,7 +280,7 @@ export function AudioBriefing({
             </span>
             <span className="flex items-center gap-3">
               <span>
-                Script: {brief.source === "gemini" ? "Gemini 2.5 Flash" : "local template"}
+                Script: {brief.source === "gemini" ? "Gemini" : "local template"}
                 {scriptSource === "mock" && " (backend offline)"}
               </span>
               <span className="flex items-center gap-1">

@@ -379,12 +379,12 @@ export default function EaglePulseApp() {
             <span>Checking backend…</span>
           ) : source === "live" ? (
             <span className="inline-flex items-center gap-1.5 text-emerald-700">
-              <span className="size-1.5 rounded-full bg-emerald-500" /> Live Backend · {API_URL}
+              <span className="size-1.5 rounded-full bg-emerald-500" /> Live Backend · {API_URL || "via this site's /api"}
             </span>
           ) : (
             <span
               className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 font-medium text-amber-900 ring-1 ring-inset ring-amber-300"
-              title={`${API_URL} is unreachable; showing built-in Berkshire County sample data.`}
+              title={`${API_URL || "The backend behind this site's /api"} is unreachable; showing built-in Berkshire County sample data.`}
             >
               <span className="size-1.5 rounded-full bg-amber-500" /> Demo Mode (Mock Backend)
             </span>

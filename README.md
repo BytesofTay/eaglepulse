@@ -10,7 +10,8 @@ audio behind them, and a brief the desk can use the same morning.
 - **Subscription Growth mode:** willingness to pay, pricing objections, and paywall and
   newsletter copy rewritten in readers' own words.
 
-Next.js 15 · TypeScript · Tailwind v4 · FastAPI · Gemini 2.5 Flash · Vapi.
+Next.js 15 · TypeScript · Tailwind v4 · FastAPI · Gemini 4 Hydrogen (`gemini-4-hydrogen`,
+with `gemini-3.5-flash-lite` as an automatic fallback) · Vapi web and phone interviews.
 
 ## The 60-second interview
 
@@ -34,13 +35,13 @@ from `GET /api/trace`.
           ▼
  ┌──────────────────┐   draft    ┌───────────────────────┐  final guide  ┌──────────────────────┐
  │ Survey Architect │ ─────────▶ │ Ethics & Bias Auditor │ ────────────▶ │ Voice Field Reporter │
- │ Gemini 2.5 Flash │            │ Gemini 2.5 Flash      │  + consent Q  │ Vapi: phone + browser│
+ │ Gemini           │            │ Gemini                │  + consent Q  │ Vapi: phone + browser│
  └──────────────────┘            └───────────────────────┘               └──────────┬───────────┘
                                                                      end-of-call    │
                                                                      report         ▼
  ┌──────────────────────┐   tagged transcripts    ┌───────────────────┐
  │ Newsroom Synthesizer │ ◀────────────────────── │ Consent Extractor │
- │ Gemini 2.5 Flash     │                         │ Gemini, temp 0    │
+ │ Gemini               │                         │ Gemini            │
  └──────────────────────┘                         └───────────────────┘
    brief · quote bank · pitches / pricing · 60s audio briefing
 ```
@@ -52,6 +53,13 @@ from `GET /api/trace`.
 | **Voice Field Reporter** | Runs the interview through Vapi: outbound phone calls, or the browser page at `/interview/<slug>` (`@vapi-ai/web`). Receives Vapi's end-of-call report. | `POST /api/outreach/call`, `/api/interview/*`, `POST /api/webhook/vapi` |
 | **Consent Extractor** | Tags town, sentiment and quote consent. A quote is "verified" only if the resident stated their first name **and** the transcript holds their yes; otherwise it is anonymous. | webhook → `extract_call_info` |
 | **Newsroom Synthesizer** | Writes the editorial or growth brief and the 60-second audio briefing script. Every quote is checked word for word against a resident turn; invented, paraphrased or agent quotes are dropped. | `POST /api/synthesize`, `POST /api/audio-brief` |
+
+**Gemini settings.** Every agent uses structured JSON output and Gemini's `thinking_level`
+(`low` for the Architect, Consent Extractor and audio script; `medium` for the Auditor and
+Synthesizer), and leaves temperature at the model's default. If `gemini-4-hydrogen` is
+overloaded (429/503), unavailable (404) or takes longer than 35 seconds, the same request goes
+to `GEMINI_FALLBACK_MODEL` (default `gemini-3.5-flash-lite`), and for the next 60 seconds
+requests go straight there. `GET /api/health` shows both models.
 
 ## What's in the dashboard
 
@@ -116,10 +124,11 @@ or click **Load Demo Data** for an instant walkthrough.
 | Key | Needed for |
 | --- | --- |
 | `GEMINI_API_KEY` | All five agents' model calls |
+| `GEMINI_MODEL`, `GEMINI_FALLBACK_MODEL` | Optional. Defaults: `gemini-4-hydrogen`, then `gemini-3.5-flash-lite` (`off` disables the fallback) |
 | `VAPI_API_KEY`, `VAPI_ASSISTANT_ID` | Interviews. The private key never leaves the server. |
 | `VAPI_PHONE_NUMBER_ID` | Outbound phone calls |
 | `VAPI_PUBLIC_KEY` | Browser interviews (public by design) |
-| `PUBLIC_BASE_URL`, `VAPI_WEBHOOK_SECRET` | Receiving end-of-call reports (e.g. an ngrok tunnel to :8000) |
+| `PUBLIC_BASE_URL`, `VAPI_WEBHOOK_SECRET` | Receiving end-of-call reports: the public tunnel address (see below), and an optional secret that Vapi must send |
 | `ELEVENLABS_API_KEY` or `OPENAI_API_KEY` | Optional narration voice for the audio briefing |
 
 **Vapi assistant setup.** Make the assistant's system prompt exactly
@@ -131,6 +140,18 @@ URL in the Vapi dashboard to `$PUBLIC_BASE_URL/api/webhook/vapi?token=<secret>`.
 `http://localhost:8000`). `NEXT_PUBLIC_INTERVIEW_BASE_URL` is the public URL for
 shareable interview links. `NEXT_PUBLIC_VAPI_PUBLIC_KEY` / `NEXT_PUBLIC_VAPI_ASSISTANT_ID`
 are a frontend-only fallback for the browser interview.
+
+**Interviews on residents' own phones (one tunnel).** Set `NEXT_PUBLIC_API_URL=/` in
+`.env.local`: the browser then calls this site's own `/api/*`, which `next.config.ts`
+forwards to the backend (`BACKEND_URL`, default `http://localhost:8000`). Run
+`npm run build && npm start`, then expose only port 3000, for example `ngrok http 3000`
+(a free static ngrok domain keeps the same address, but phones see ngrok's warning page
+once and tap "Visit Site") or `cloudflared tunnel --url http://localhost:3000`. Set
+`PUBLIC_BASE_URL` in `backend/.env` to that tunnel's address so Vapi's webhook comes back
+through it (restart the API). For Tab 1's link and QR code, either open the dashboard at the
+tunnel address or set `NEXT_PUBLIC_INTERVIEW_BASE_URL` to it and rebuild. The browser only
+calls its own origin, so `CORS_ORIGINS` doesn't need the tunnel address. Share only
+`/interview` (or `/interview?lang=es`): the dashboard itself has no login.
 
 > **Before calling real people:** calls cost money per minute. Under the FCC's 2024 ruling,
 > AI-generated voices count as "artificial" under the TCPA, so only dial numbers that have

@@ -77,8 +77,13 @@ def env(name: str, default: str = "") -> str:
 
 
 GEMINI_API_KEY = env("GEMINI_API_KEY")
-GEMINI_MODEL = env("GEMINI_MODEL") or "gemini-2.5-flash"
-GEMINI_TIMEOUT_SEC = 90
+GEMINI_MODEL = env("GEMINI_MODEL") or "gemini-4-hydrogen"
+# Answers instead when GEMINI_MODEL is overloaded (429/503), unavailable (404) or failing
+# (500), so a demand spike on a new model can't take the dashboard down. "off" disables it.
+_fallback = env("GEMINI_FALLBACK_MODEL") or "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODEL = "" if _fallback.lower() in {"off", "none"} or _fallback == GEMINI_MODEL else _fallback
+GEMINI_TIMEOUT_SEC = 90  # whole request; the Next.js /api proxy waits up to 120s
+GEMINI_PRIMARY_TIMEOUT_SEC = 35  # with a fallback, how long GEMINI_MODEL gets before handing over
 
 VAPI_API = "https://api.vapi.ai"
 VAPI_API_KEY = env("VAPI_API_KEY")
@@ -186,6 +191,13 @@ def consent_snippet(record: dict[str, Any]) -> str | None:
     return None
 
 
+def browser_base(request: Request) -> str:
+    """Prefix for links the browser follows (recordings). Behind the Next.js /api proxy,
+    which sets X-Forwarded-Host, a root-relative "/" keeps them on the page's own origin
+    (localhost or a public tunnel, http or https); called directly, it's this server's URL."""
+    return "/" if request.headers.get("x-forwarded-host") else str(request.base_url)
+
+
 def public_record(record: dict[str, Any], base_url: str) -> dict[str, Any]:
     """Strip internal `_` fields; point recordings at our proxy route."""
     out = {k: v for k, v in record.items() if not k.startswith("_")}
@@ -268,9 +280,10 @@ app.add_middleware(
 @app.on_event("startup")
 async def _startup_report() -> None:
     log.info(
-        "EaglePulse: Gemini %s (%s) · Vapi phone %s · Vapi web %s · webhook %s · %d saved calls",
+        "EaglePulse: Gemini %s (%s, fallback %s) · Vapi phone %s · Vapi web %s · webhook %s · %d saved calls",
         "ON" if gemini_client else "OFF (no GEMINI_API_KEY)",
         GEMINI_MODEL,
+        GEMINI_FALLBACK_MODEL or "off",
         "ON" if VAPI_READY else "OFF (no VAPI_API_KEY / VAPI_ASSISTANT_ID)",
         "ON" if VAPI_WEB_READY else "OFF (no VAPI_PUBLIC_KEY / VAPI_ASSISTANT_ID)",
         webhook_url(redacted=True) or "set on the Vapi assistant",
@@ -298,6 +311,11 @@ ABOUT THE BERKSHIRE EAGLE
   with explicit consent."""
 
 T = TypeVar("T", bound=BaseModel)
+ThinkingLevel = Literal["low", "medium", "high"]
+
+FALLBACK_CODES = {404, 429, 500, 503}
+PRIMARY_COOLDOWN_SEC = 60
+_primary_down_until = 0.0  # while in the future, skip GEMINI_MODEL and go straight to the fallback
 
 
 async def gemini_json(
@@ -305,31 +323,58 @@ async def gemini_json(
     *,
     system: str,
     prompt: str,
-    thinking_budget: int = 1024,
-    temperature: float = 0.3,
+    thinking_level: ThinkingLevel = "low",
 ) -> T:
-    """Call Gemini with structured JSON output parsed into `schema`."""
+    """Call Gemini with structured JSON output parsed into `schema`.
+
+    Sets thinking_level (Gemini 3 and later) instead of the older thinking_budget, and leaves
+    temperature at the model's default, as Google recommends for these models. If
+    GEMINI_MODEL is overloaded, unavailable or slower than GEMINI_PRIMARY_TIMEOUT_SEC, the
+    request is retried on GEMINI_FALLBACK_MODEL, and the next PRIMARY_COOLDOWN_SEC of requests
+    go straight to the fallback."""
+    global _primary_down_until
     if gemini_client is None:
         raise HTTPException(503, "Gemini is not configured: set GEMINI_API_KEY in backend/.env")
-    config = gtypes.GenerateContentConfig(
+    base_config = gtypes.GenerateContentConfig(
         system_instruction=system,
-        temperature=temperature,
         response_mime_type="application/json",
         response_schema=schema,
-        thinking_config=gtypes.ThinkingConfig(thinking_budget=thinking_budget),
+        thinking_config=gtypes.ThinkingConfig(thinking_level=thinking_level),
     )
-    try:
-        resp = await asyncio.wait_for(
-            gemini_client.aio.models.generate_content(
-                model=GEMINI_MODEL, contents=prompt, config=config
-            ),
-            timeout=GEMINI_TIMEOUT_SEC,
-        )
-    except asyncio.TimeoutError as exc:
-        raise HTTPException(504, "Gemini timed out") from exc
-    except genai_errors.APIError as exc:
-        log.error("Gemini error: %s", exc)
-        raise HTTPException(502, f"Gemini request failed: {exc}") from exc
+    models = [GEMINI_MODEL]
+    if GEMINI_FALLBACK_MODEL:
+        models = [GEMINI_FALLBACK_MODEL] if time.monotonic() < _primary_down_until else [GEMINI_MODEL, GEMINI_FALLBACK_MODEL]
+    timeouts = (
+        [GEMINI_TIMEOUT_SEC]
+        if len(models) == 1
+        else [GEMINI_PRIMARY_TIMEOUT_SEC, GEMINI_TIMEOUT_SEC - GEMINI_PRIMARY_TIMEOUT_SEC]
+    )
+
+    for i, (model, timeout) in enumerate(zip(models, timeouts)):
+        has_next = i + 1 < len(models)
+        # The SDK retries 429/503 with backoff for up to about a minute by default. With a
+        # fallback waiting, try once and hand over; the last model gets a few quick retries.
+        retry = gtypes.HttpRetryOptions(attempts=1) if has_next else gtypes.HttpRetryOptions(attempts=3, max_delay=8)
+        config = base_config.model_copy(update={"http_options": gtypes.HttpOptions(retry_options=retry)})
+        try:
+            resp = await asyncio.wait_for(
+                gemini_client.aio.models.generate_content(model=model, contents=prompt, config=config),
+                timeout=timeout,
+            )
+            break
+        except asyncio.TimeoutError as exc:
+            if has_next:
+                _primary_down_until = time.monotonic() + PRIMARY_COOLDOWN_SEC
+                log.warning("Gemini %s took over %ss; using %s", model, timeout, models[i + 1])
+                continue
+            raise HTTPException(504, "Gemini timed out") from exc
+        except genai_errors.APIError as exc:
+            if exc.code in FALLBACK_CODES and has_next:
+                _primary_down_until = time.monotonic() + PRIMARY_COOLDOWN_SEC
+                log.warning("Gemini %s unavailable (%s %s); using %s", model, exc.code, exc.status, models[i + 1])
+                continue
+            log.error("Gemini error (%s): %s", model, exc)
+            raise HTTPException(502, f"Gemini request failed: {exc}") from exc
 
     if isinstance(resp.parsed, schema):
         return resp.parsed
@@ -555,6 +600,7 @@ def health() -> dict[str, Any]:
         "time": time.time(),
         "gemini": bool(gemini_client),
         "gemini_model": GEMINI_MODEL,
+        "gemini_fallback_model": GEMINI_FALLBACK_MODEL or None,
         "vapi": VAPI_READY,
         "vapi_phone_number": bool(VAPI_PHONE_NUMBER_ID),
         "vapi_web": VAPI_WEB_READY,
@@ -573,7 +619,7 @@ async def design(req: DesignRequest) -> dict[str, Any]:
             DraftOut,
             system=ARCHITECT_SYSTEM,
             prompt=f"{MODE_BRIEF[req.mode]}\n\nEDITOR'S RESEARCH QUESTION:\n{rq}",
-            thinking_budget=512,
+            thinking_level="low",
         )
         step["detail"] = f"Drafted a 2-question guide for {draft.target_persona.label}"
 
@@ -586,7 +632,7 @@ async def design(req: DesignRequest) -> dict[str, Any]:
                 f"DRAFT GUIDE FROM THE SURVEY ARCHITECT\nmain_question: {draft.main_question}\n"
                 f"follow_up: {draft.follow_up}"
             ),
-            thinking_budget=1024,
+            thinking_level="medium",
         )
         rewrites = sum(
             1
@@ -866,7 +912,7 @@ async def register_web_call(slug: str, req: WebCallRequest) -> dict[str, str]:
 
 @app.get("/api/transcripts")
 def list_transcripts(request: Request, mode: Mode = Query(...)) -> list[dict[str, Any]]:
-    base = str(request.base_url)
+    base = browser_base(request)
     return [public_record(t, base) for t in transcripts_for(mode)]
 
 
@@ -1061,8 +1107,7 @@ async def extract_call_info(turns: list[dict[str, Any]]) -> CallInfoOut:
         CallInfoOut,
         system=EXTRACT_SYSTEM,
         prompt=f"TRANSCRIPT\n{numbered}",
-        thinking_budget=0,
-        temperature=0.0,
+        thinking_level="low",
     )
 
 
@@ -1386,13 +1431,13 @@ async def synthesize(req: SynthesizeRequest, request: Request) -> dict[str, Any]
 
     by_id = {t["id"]: t for t in pool}
     n = len(pool)
-    base = str(request.base_url)
+    base = browser_base(request)
     prompt = f"{n} completed interviews follow.\n\n" + "\n\n".join(transcript_block(t) for t in pool)
     clamp = lambda c: max(0, min(n, int(c)))  # noqa: E731
 
     if req.mode == "editorial":
         async with agent_step("Newsroom Synthesizer", "Write editorial brief", "editorial") as step:
-            ed = await gemini_json(EditorialOut, system=EDITORIAL_SYNTH_SYSTEM, prompt=prompt, thinking_budget=2048)
+            ed = await gemini_json(EditorialOut, system=EDITORIAL_SYNTH_SYSTEM, prompt=prompt, thinking_level="medium")
             quotes = verify_quotes(ed.quotes, by_id, "editorial", base)
             step["detail"] = (
                 f"{n} interviews -> {len(ed.themes)} themes, {len(quotes)} verbatim-checked quotes "
@@ -1409,7 +1454,7 @@ async def synthesize(req: SynthesizeRequest, request: Request) -> dict[str, Any]
         }
 
     async with agent_step("Newsroom Synthesizer", "Write growth brief", "growth") as step:
-        gr = await gemini_json(GrowthOut, system=GROWTH_SYNTH_SYSTEM, prompt=prompt, thinking_budget=2048)
+        gr = await gemini_json(GrowthOut, system=GROWTH_SYNTH_SYSTEM, prompt=prompt, thinking_level="medium")
         g_quotes = verify_quotes(gr.quotes, by_id, "growth", base)
         step["detail"] = (
             f"{n} interviews -> {len(gr.objections)} objections, {len(g_quotes)} verbatim-checked quotes, "
@@ -1546,7 +1591,7 @@ async def audio_brief(req: AudioBriefRequest) -> dict[str, Any]:
     prompt = f"RESIDENTS INTERVIEWED: {total}\n\n{summary}\n\nVERIFIED QUOTES:\n{quote_list}"
 
     async with agent_step("Newsroom Synthesizer", "Script 60s audio briefing", req.mode) as step:
-        out = await gemini_json(AudioBriefOut, system=AUDIO_BRIEF_SYSTEM, prompt=prompt, thinking_budget=512, temperature=0.5)
+        out = await gemini_json(AudioBriefOut, system=AUDIO_BRIEF_SYSTEM, prompt=prompt, thinking_level="low")
         segments: list[dict[str, Any]] = []
         used: set[str] = set()
         for seg in out.segments:
