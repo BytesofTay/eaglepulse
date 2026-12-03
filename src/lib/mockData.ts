@@ -43,7 +43,7 @@ const EDITORIAL_PLAN: Omit<SurveyPlan, "research_question"> = {
     ],
   },
   // 60-second guide: one main question, one "why" follow-up, the quote-permission check,
-  // then name and town before the interviewer says goodbye and hangs up.
+  // then name and town before the interviewer says goodbye and the call ends.
   questions: [
     {
       id: "q1",
@@ -66,7 +66,7 @@ const EDITORIAL_PLAN: Omit<SurveyPlan, "research_question"> = {
       id: "q4",
       text: "Before you go, what's your first name? And what town do you live in?",
       intent:
-        "Asked one at a time: first name (only if they agreed to be quoted), then town, asked again once if the answer is cut off. Then the interviewer says goodbye and the call hangs up.",
+        "Asked one at a time: first name (only if they agreed to be quoted), then town, asked again once if the answer is cut off. Then the interviewer says goodbye and the call ends.",
     },
   ],
   bias_check: {
@@ -92,7 +92,7 @@ THE INTERVIEW (about 60 seconds)
    b. Then: "And what town do you live in?"
    c. If the town answer trails off, has no town in it (for example "I live in..."), or names only the county or a region ("Berkshire", "the Berkshires", "South County"), ask once: "Sorry, which town in Berkshire County is that?"
    If they already told you, or would rather not say, skip that question; never push.
-5. Only after the town question is answered or declined, end the call by saying exactly: "Thank you for talking with The Berkshire Eagle. Goodbye." Say "goodbye" only in this closing line: saying it hangs up the call.
+5. Only after the town question is answered or declined, end the call by saying exactly: "Thank you for talking with The Berkshire Eagle. Goodbye." Say "goodbye" only in this closing line: saying it ends the call.
 
 RULES
 - One follow-up only. Do not add other questions or change the topic.
@@ -120,7 +120,7 @@ const GROWTH_PLAN: Omit<SurveyPlan, "research_question"> = {
     ],
   },
   // 60-second guide: one main question, one "why" follow-up, the quote-permission check,
-  // then name and town before the interviewer says goodbye and hangs up.
+  // then name and town before the interviewer says goodbye and the call ends.
   questions: [
     {
       id: "q1",
@@ -142,7 +142,7 @@ const GROWTH_PLAN: Omit<SurveyPlan, "research_question"> = {
       id: "q4",
       text: "Before you go, what's your first name? And what town do you live in?",
       intent:
-        "Asked one at a time: first name (only if they agreed to be quoted), then town, asked again once if the answer is cut off. Then the interviewer says goodbye and the call hangs up.",
+        "Asked one at a time: first name (only if they agreed to be quoted), then town, asked again once if the answer is cut off. Then the interviewer says goodbye and the call ends.",
     },
   ],
   bias_check: {
@@ -168,7 +168,7 @@ THE INTERVIEW (about 60 seconds)
    b. Then: "And what town do you live in?"
    c. If the town answer trails off, has no town in it (for example "I live in..."), or names only the county or a region ("Berkshire", "the Berkshires", "South County"), ask once: "Sorry, which town in Berkshire County is that?"
    If they already told you, or would rather not say, skip that question; never push.
-5. Only after the town question is answered or declined, end the call by saying exactly: "Thank you for talking with The Berkshire Eagle. Goodbye." Say "goodbye" only in this closing line: saying it hangs up the call.
+5. Only after the town question is answered or declined, end the call by saying exactly: "Thank you for talking with The Berkshire Eagle. Goodbye." Say "goodbye" only in this closing line: saying it ends the call.
 
 RULES
 - One follow-up only. Do not add other questions or change the topic.

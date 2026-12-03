@@ -145,7 +145,7 @@ const GUIDE_STEPS = [
   "Main question",
   "One follow-up: why they feel that way",
   "Quote-permission check",
-  "First name, then town (one at a time), then goodbye: the call hangs up",
+  "First name, then town (one at a time), then goodbye, and the call ends",
 ];
 
 function PlanCard({

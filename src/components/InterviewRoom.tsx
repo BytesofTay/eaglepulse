@@ -52,7 +52,7 @@ type InterviewConfig = {
 
 type Phase = "loading" | "missing" | "offline" | "ready" | "connecting" | "live" | "ended" | "failed";
 type Line = { role: "agent" | "you"; text: string };
-type VapiMessage = { type?: string; role?: string; transcriptType?: string; transcript?: string };
+type VapiMessage = { type?: string; role?: string; transcriptType?: string; transcript?: string; status?: string };
 
 const FRONTEND_KEYS =
   process.env.NEXT_PUBLIC_VAPI_PUBLIC_KEY && process.env.NEXT_PUBLIC_VAPI_ASSISTANT_ID
@@ -92,8 +92,12 @@ const CLOSING: Record<Language, string> = {
   en: "Thank you for talking with The Berkshire Eagle. Goodbye.",
   es: "Gracias por hablar con The Berkshire Eagle. Adiós.",
 };
-/** Vapi hangs up when the interviewer says one of these (mirrors END_CALL_PHRASES). */
-const END_CALL_PHRASES = ["goodbye", "adiós", "adios"];
+/**
+ * The interviewer says these words only in the closing line (mirrors END_CALL_PHRASES). The page
+ * hangs up once that line has played: a hang-up from Vapi's side reaches the browser as an error
+ * and read as "the connection dropped".
+ */
+const CLOSING_WORDS = /goodbye|adi[oó]s/i;
 
 const WEB_GREETING: Record<Language, Record<Mode, string>> = {
   en: {
@@ -118,7 +122,7 @@ LANGUAGE
 - Translate the questions above naturally, keeping their meaning and neutrality exactly.
 - Ask for quote permission in Spanish: "${CONSENT_Q.es}" To confirm an unclear answer: "${CONSENT_CONFIRM_Q.es}"
 - Ask for name and town in Spanish, one at a time: "${NAME_Q.es}" (only if they agreed to be quoted), then "${TOWN_Q.es}" (if the answer is cut off or names only the county or a region: "${TOWN_REPEAT_Q.es}")
-- End by saying exactly: "${CLOSING.es}" Say "adiós" only in this closing line: saying it hangs up the call.
+- End by saying exactly: "${CLOSING.es}" Say "adiós" only in this closing line: saying it ends the call.
 - If the resident would rather speak English, switch to English.
 - In a crisis, give 988 (press 2 for Spanish); in an emergency, 911.`;
 
@@ -321,7 +325,6 @@ function offlineConfig(slug: string, lang: Language): InterviewConfig {
     est_call_length_sec: plan.est_call_length_sec,
     assistant_overrides: {
       firstMessage: WEB_GREETING[lang][mode],
-      endCallPhrases: END_CALL_PHRASES,
       variableValues: {
         eaglepulse_system_prompt: plan.system_prompt + (lang === "es" ? SPANISH_DIRECTIVE : ""),
         eaglepulse_mode: mode,
@@ -359,6 +362,10 @@ export default function InterviewRoom({ slug, initialLang = "en" }: { slug: stri
   const levelRef = useRef(0);
   const agentLevelRef = useRef(0);
   const simTokenRef = useRef(0);
+  const agentTalkingRef = useRef(false);
+  const quietSinceRef = useRef(0);
+  const serverEndedRef = useRef(false);
+  const wrapTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const captionsRef = useRef<HTMLDivElement>(null);
 
   const t = COPY[lang];
@@ -423,8 +430,10 @@ export default function InterviewRoom({ slug, initialLang = "en" }: { slug: stri
   useEffect(() => {
     const sim = simTokenRef;
     const vapi = vapiRef;
+    const wrap = wrapTimerRef;
     return () => {
       sim.current += 1;
+      if (wrap.current) clearInterval(wrap.current);
       if (typeof window !== "undefined") window.speechSynthesis?.cancel();
       void vapi.current?.stop();
     };
@@ -448,7 +457,16 @@ export default function InterviewRoom({ slug, initialLang = "en" }: { slug: stri
       return [...prev, { role, text }];
     });
 
+  function stopWrapTimer() {
+    if (wrapTimerRef.current) clearInterval(wrapTimerRef.current);
+    wrapTimerRef.current = null;
+  }
+
   function resetSession() {
+    stopWrapTimer();
+    agentTalkingRef.current = false;
+    quietSinceRef.current = 0;
+    serverEndedRef.current = false;
     setError("");
     setLines([]);
     setElapsed(0);
@@ -468,10 +486,28 @@ export default function InterviewRoom({ slug, initialLang = "en" }: { slug: stri
     const fail = (err: unknown) => {
       // Vapi can emit an error as the call wraps up; that is not a failure.
       if (phaseRef.current === "ended") return;
+      // Vapi ending a live call from its side (silence timeout, time limit) also arrives as an
+      // error ("Meeting has ended"). The interview is over, not dropped: show the thank-you.
+      if (phaseRef.current === "live" && (serverEndedRef.current || /meeting has ended|ejected/i.test(JSON.stringify(err ?? "")))) {
+        void end();
+        return;
+      }
       console.error("[EaglePulse] voice interview error:", err);
       setError(describeError(err, lang));
       setSpeaker(null);
       go("failed");
+    };
+
+    // Hang up from this side once the closing line has played: wait for the interviewer's
+    // audio to go quiet (speech-end fires about 1s after it stops), with a 15s backstop.
+    const hangUpAfterGoodbye = () => {
+      if (wrapTimerRef.current) return;
+      const heard = Date.now();
+      wrapTimerRef.current = setInterval(() => {
+        const now = Date.now();
+        const quiet = !agentTalkingRef.current && now - quietSinceRef.current >= 600;
+        if ((quiet && now - heard >= 1500) || now - heard >= 15000) void end();
+      }, 250);
     };
 
     try {
@@ -482,12 +518,20 @@ export default function InterviewRoom({ slug, initialLang = "en" }: { slug: stri
 
       vapi.on("call-start", () => go("live"));
       vapi.on("call-end", () => {
+        stopWrapTimer();
         setSpeaker(null);
         levelRef.current = 0;
         if (phaseRef.current !== "failed") go("ended");
       });
-      vapi.on("speech-start", () => setSpeaker("agent"));
-      vapi.on("speech-end", () => setSpeaker(null));
+      vapi.on("speech-start", () => {
+        agentTalkingRef.current = true;
+        setSpeaker("agent");
+      });
+      vapi.on("speech-end", () => {
+        agentTalkingRef.current = false;
+        quietSinceRef.current = Date.now();
+        setSpeaker(null);
+      });
       vapi.on("volume-level", (v: number) => {
         agentLevelRef.current = v;
         levelRef.current = Math.max(v, levelRef.current * 0.6);
@@ -496,9 +540,11 @@ export default function InterviewRoom({ slug, initialLang = "en" }: { slug: stri
         levelRef.current = Math.max(agentLevelRef.current, v);
       });
       vapi.on("message", (m: VapiMessage) => {
+        if (m?.type === "status-update" && m.status === "ended") serverEndedRef.current = true;
         const text = m?.transcript?.trim();
-        if (m?.type !== "transcript" || m.transcriptType !== "final" || !text) return;
-        addLine(m.role === "assistant" ? "agent" : "you", text);
+        if (m?.type !== "transcript" || !text) return;
+        if (m.role === "assistant" && CLOSING_WORDS.test(text)) hangUpAfterGoodbye();
+        if (m.transcriptType === "final") addLine(m.role === "assistant" ? "agent" : "you", text);
       });
       vapi.on("call-start-failed", fail);
       vapi.on("error", fail);
@@ -576,12 +622,14 @@ export default function InterviewRoom({ slug, initialLang = "en" }: { slug: stri
   /* --------------------------------- Controls -------------------------------- */
 
   async function end() {
+    stopWrapTimer();
     simTokenRef.current += 1;
     window.speechSynthesis?.cancel();
-    await vapiRef.current?.stop();
+    // Mark the interview finished first, so anything Vapi emits while leaving isn't read as a drop.
+    go("ended");
     setSpeaker(null);
     levelRef.current = 0;
-    go("ended");
+    await vapiRef.current?.stop();
   }
 
   function toggleMute() {

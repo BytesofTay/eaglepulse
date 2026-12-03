@@ -522,8 +522,11 @@ NAME_QUESTION_ES = "Antes de terminar, ¿cuál es su nombre de pila?"
 TOWN_QUESTION_ES = "¿Y en qué pueblo vive?"
 TOWN_REPEAT_ES = "Perdón, ¿en qué pueblo del condado de Berkshire?"
 CLOSING_LINE_ES = "Gracias por hablar con The Berkshire Eagle. Adiós."
-# Vapi hangs up as soon as the assistant says one of these (case-insensitive). The script
-# keeps them out of everything but the closing line.
+# Phone calls: Vapi hangs up as soon as the assistant says one of these (case-insensitive).
+# Browser interviews don't send them: a hang-up from Vapi's side reaches the browser as an
+# error ("the connection dropped"), so the interview page ends those calls itself once the
+# goodbye has finished playing. The script keeps these words out of everything but the
+# closing line.
 END_CALL_PHRASES = ["goodbye", "adiós", "adios"]
 
 CONSENT_STEP = f"""3. Ask for quote permission: "{CONSENT_QUESTION}" A plain yes ("yes", "sure", "go ahead") or a plain no settles it. If the answer is anything else, including "it's OK", "I guess" or "either way", ask once: "{CONSENT_CONFIRM}" Treat anything other than a clear yes as anonymous."""
@@ -533,7 +536,7 @@ ENDING_STEPS = f"""4. Ask for name and town ONE question at a time, and wait for
    b. Then: "{TOWN_QUESTION}"
    c. If the town answer trails off, has no town in it (for example "I live in..."), or names only the county or a region ("Berkshire", "the Berkshires", "South County"), ask once: "{TOWN_REPEAT}"
    If they already told you, or would rather not say, skip that question; never push.
-5. Only after the town question is answered or declined, end the call by saying exactly: "{CLOSING_LINE}" Say "goodbye" only in this closing line: saying it hangs up the call."""
+5. Only after the town question is answered or declined, end the call by saying exactly: "{CLOSING_LINE}" Say "goodbye" only in this closing line: saying it ends the call."""
 
 # Appended at call time to scripts saved before these steps existed.
 LEGACY_ENDING = f"""
@@ -554,7 +557,7 @@ NAME_TOWN_STEP = {
     "text": NAME_TOWN_TEXT,
     "intent": (
         "Asked one at a time: first name (only if they agreed to be quoted), then town, asked again "
-        "once if the answer is cut off. Then the interviewer says goodbye and the call hangs up."
+        "once if the answer is cut off. Then the interviewer says goodbye and the call ends."
     ),
 }
 
@@ -584,7 +587,7 @@ LANGUAGE
 - Translate the questions above naturally, keeping their meaning and neutrality exactly.
 - Ask for quote permission in Spanish: "{CONSENT_QUESTION_ES}" To confirm an unclear answer: "{CONSENT_CONFIRM_ES}"
 - Ask for name and town in Spanish, one at a time: "{NAME_QUESTION_ES}" (only if they agreed to be quoted), then "{TOWN_QUESTION_ES}" (if the answer is cut off or names only the county or a region: "{TOWN_REPEAT_ES}")
-- End by saying exactly: "{CLOSING_LINE_ES}" Say "adiós" only in this closing line: saying it hangs up the call.
+- End by saying exactly: "{CLOSING_LINE_ES}" Say "adiós" only in this closing line: saying it ends the call.
 - If the resident would rather speak English, switch to English.
 - In a crisis, give 988 (press 2 for Spanish); in an emergency, 911."""
 
@@ -706,7 +709,7 @@ async def design(req: DesignRequest) -> dict[str, Any]:
         return out_q
 
     # The 60-second guide: one main question, one "why" follow-up, the quote-permission check,
-    # then name and town before the interviewer says goodbye and hangs up.
+    # then name and town before the interviewer says goodbye and the call ends.
     questions = [
         item("q1", out.main_question),
         item("q2", out.follow_up),
@@ -908,7 +911,7 @@ def interview_config(slug: str, lang: Lang = "en") -> dict[str, Any]:
     spanish = lang == "es"
     overrides: dict[str, Any] = {
         "firstMessage": WEB_FIRST_MESSAGE_ES[mode] if spanish else FIRST_MESSAGE["web"][mode],
-        "endCallPhrases": END_CALL_PHRASES,
+        # No endCallPhrases here: the page hangs up cleanly after the goodbye (see END_CALL_PHRASES).
         "variableValues": {
             "eaglepulse_system_prompt": with_ending(plan["system_prompt"]) + (SPANISH_DIRECTIVE if spanish else ""),
             "eaglepulse_mode": mode,
