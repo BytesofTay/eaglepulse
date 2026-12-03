@@ -10,20 +10,48 @@ import {
 import { RecordingPlayer, type SeekRequest } from "./AudioPlayers";
 import { Button, Card, ConsentBadge, EmptyState, Kicker, SentimentTag, cx } from "./ui";
 
+/** Matches the backend's speaker_label: a first name alone is enough once consent is verified. */
 export function displayName(t: TranscriptRecord) {
-  return t.consent === "verified" && t.last_initial
-    ? `${t.first_name} ${t.last_initial}.`
-    : "Anonymous respondent";
+  if (t.consent !== "verified" || !t.first_name || t.first_name === "Respondent") return "Anonymous respondent";
+  return t.last_initial ? `${t.first_name} ${t.last_initial}.` : t.first_name;
+}
+
+export type FeedStatus =
+  | { state: "live"; updatedAt: number | null }
+  | { state: "forced" | "demo" | "idle" | "offline" };
+
+function FeedIndicator({ feed }: { feed: FeedStatus }) {
+  if (feed.state === "live") {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-[11px] text-emerald-800" aria-live="polite">
+        <span className="size-1.5 animate-pulse rounded-full bg-emerald-500" />
+        Auto-refreshing
+        {feed.updatedAt &&
+          ` · ${new Date(feed.updatedAt).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit" })}`}
+      </span>
+    );
+  }
+  const label = {
+    forced: "Auto-refresh off · demo data forced",
+    demo: "Auto-refresh off · showing demo data",
+    idle: "Auto-refresh paused",
+    offline: "Auto-refresh off · backend offline",
+  }[feed.state];
+  return <span className="text-[11px] text-muted">{label}</span>;
 }
 
 export function TranscriptTab({
   transcripts,
   loading,
   onFetch,
+  newIds,
+  feed,
 }: {
   transcripts: TranscriptRecord[];
   loading: boolean;
   onFetch: () => void;
+  newIds: Set<string>;
+  feed: FeedStatus;
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = transcripts.find((t) => t.id === selectedId) ?? transcripts[0];
@@ -33,7 +61,13 @@ export function TranscriptTab({
       <EmptyState
         icon={<MessagesSquare className="size-7" />}
         title="No interviews yet"
-        body="Completed calls and browser interviews stream in here with the full turn-by-turn transcript."
+        body={
+          feed.state === "live"
+            ? "Listening for new interviews. Completed calls and browser interviews appear here automatically."
+            : feed.state === "forced"
+              ? "Demo data is forced (see the footer switch), so Fetch Transcripts loads the demo interviews."
+              : "Completed calls and browser interviews stream in here with the full turn-by-turn transcript."
+        }
         action={
           <Button onClick={onFetch} loading={loading} icon={<RefreshCw className="size-4" />}>
             Fetch Transcripts
@@ -51,10 +85,13 @@ export function TranscriptTab({
   return (
     <div className="grid gap-6 lg:grid-cols-[340px_minmax(0,1fr)]">
       <div>
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-1 flex items-center justify-between">
           <Kicker>
             {transcripts.length} interviews · {probes} adaptive probes
           </Kicker>
+          <FeedIndicator feed={feed} />
+        </div>
+        <div className="mb-3 flex justify-end">
           <button
             onClick={onFetch}
             disabled={loading}
@@ -79,8 +116,21 @@ export function TranscriptTab({
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <p className="font-serif text-[17px] font-bold leading-tight">
+                      <p className="flex items-center gap-1.5 font-serif text-[17px] font-bold leading-tight">
                         {displayName(t)}
+                        {newIds.has(t.id) && (
+                          <span className="rounded-full bg-accent px-1.5 py-px font-sans text-[10px] font-semibold uppercase tracking-wider text-white">
+                            New
+                          </span>
+                        )}
+                        {t.language === "es" && (
+                          <span
+                            className="rounded-full bg-accent-soft px-1.5 py-px font-sans text-[10px] font-semibold uppercase tracking-wider text-accent"
+                            title="Interview conducted in Spanish"
+                          >
+                            ES
+                          </span>
+                        )}
                       </p>
                       <p className="text-sm text-muted">{t.town}</p>
                     </div>

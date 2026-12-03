@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import {
   ArrowRight,
@@ -15,6 +15,7 @@ import {
   Sparkles,
   UserRound,
   WandSparkles,
+  X,
 } from "lucide-react";
 import {
   formatDuration,
@@ -37,6 +38,8 @@ export function DesignTab({
   onGenerate,
   onCallsQueued,
   onSource,
+  wave2Town = null,
+  onDismissWave2,
 }: {
   mode: Mode;
   question: string;
@@ -47,11 +50,38 @@ export function DesignTab({
   onGenerate: () => void;
   onCallsQueued: () => void;
   onSource: (s: DataSource) => void;
+  wave2Town?: string | null;
+  onDismissWave2?: () => void;
 }) {
+  useEffect(() => {
+    if (wave2Town) document.getElementById("research-q")?.focus({ preventScroll: true });
+  }, [wave2Town]);
+
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
       <div className="space-y-6">
-        <Card className="p-5 sm:p-6">
+        {wave2Town && (
+          <div
+            role="status"
+            className="animate-fade-up flex items-start gap-3 rounded-md border border-accent/30 bg-accent-soft/70 px-4 py-3 text-sm"
+          >
+            <MapPin className="mt-0.5 size-4 shrink-0 text-accent" />
+            <p className="flex-1">
+              <strong>Wave 2 follow-up for {wave2Town}.</strong> The coverage map pre-filled a targeted
+              research question. Review it, then generate a fresh 60-second guide
+              {plan ? " (this replaces the current plan)" : ""}.
+            </p>
+            <button
+              type="button"
+              onClick={onDismissWave2}
+              aria-label="Dismiss"
+              className="rounded p-0.5 text-muted hover:bg-ink/5 hover:text-ink"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+        )}
+        <Card className={cx("p-5 sm:p-6", wave2Town && "ring-2 ring-accent/30")}>
           <label htmlFor="research-q" className="block">
             <Kicker>Research question</Kicker>
             <span className="mt-1 block font-serif text-lg font-semibold">
@@ -69,8 +99,8 @@ export function DesignTab({
           />
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-muted">
-              The agent drafts a persona, three neutral questions, and runs a
-              journalism bias check.
+              The Survey Architect drafts a 60-second guide; the Ethics &amp; Bias
+              Auditor then rewrites any leading or loaded wording.
             </p>
             <Button
               onClick={onGenerate}
@@ -110,6 +140,8 @@ export function DesignTab({
 }
 
 /* ------------------------------------------------------------------ */
+
+const GUIDE_STEPS = ["Main question", "One follow-up: why they feel that way", "Quote-permission check"];
 
 function PlanCard({
   plan,
@@ -177,7 +209,7 @@ function PlanCard({
 
         {/* Questions */}
         <div>
-          <Kicker className="mb-3">3 neutral interview questions</Kicker>
+          <Kicker className="mb-3">60-second interview guide</Kicker>
           <ol className="space-y-4">
             {plan.questions.map((q, i) => (
               <li key={q.id} className="flex gap-4">
@@ -185,6 +217,11 @@ function PlanCard({
                   {i + 1}
                 </span>
                 <div className="flex-1 border-b border-rule pb-4 last:border-0">
+                  {GUIDE_STEPS[i] && (
+                    <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-accent">
+                      {GUIDE_STEPS[i]}
+                    </p>
+                  )}
                   <p className="font-serif text-[17px] leading-snug">“{q.text}”</p>
                   <p className="mt-1 text-xs text-muted">{q.intent}</p>
                   {q.original_text && (
@@ -369,10 +406,19 @@ function OutreachPanel({
 
 /* ------------------------------------------------------------------ */
 
+const noopSubscribe = () => () => {};
+
 function ShareLinkCard({ plan }: { plan: SurveyPlan | null }) {
   const [copied, setCopied] = useState(false);
+  const [spanish, setSpanish] = useState(false);
   const slug = plan?.share_slug ?? "berkshire-01";
-  const url = interviewLink(slug);
+  // Server render uses localhost; the browser swaps in its real origin after hydration.
+  const origin = useSyncExternalStore(
+    noopSubscribe,
+    () => window.location.origin,
+    () => "http://localhost:3000",
+  );
+  const url = interviewLink(slug, origin) + (spanish ? "?lang=es" : "");
   const display = url.replace(/^https?:\/\//, "");
 
   const copy = async () => {
@@ -395,10 +441,35 @@ function ShareLinkCard({ plan }: { plan: SurveyPlan | null }) {
       <Kicker className="flex items-center gap-1.5">
         <Globe className="size-3.5" /> Shareable web voice link
       </Kicker>
-      <h3 className="mt-1 font-serif text-lg font-bold">Talk in the browser</h3>
+      <div className="mt-1 flex items-center justify-between gap-2">
+        <h3 className="font-serif text-lg font-bold">Talk in the browser</h3>
+        <div role="radiogroup" aria-label="Interview language" className="inline-flex rounded-full border border-rule p-0.5 text-[11px]">
+          {(
+            [
+              [false, "English"],
+              [true, "Español"],
+            ] as const
+          ).map(([es, label]) => (
+            <button
+              key={label}
+              type="button"
+              role="radio"
+              aria-checked={spanish === es}
+              onClick={() => setSpanish(es)}
+              className={cx(
+                "rounded-full px-2 py-0.5 font-medium transition-colors",
+                spanish === es ? "bg-accent text-white" : "text-muted hover:text-ink",
+              )}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
       <p className="mt-1 text-sm text-ink/75">
         Respondents open the link or scan the code and speak with the interviewer, no
         phone call needed. Drop it in a newsletter or on a print page.
+        {spanish && " The Spanish link opens the interview in Spanish, with a toggle back to English."}
       </p>
       <div className="mt-4 flex items-center gap-4">
         <div className={cx("rounded-md border border-rule bg-white p-2", !plan && "opacity-40")}>

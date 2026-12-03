@@ -14,12 +14,59 @@ import {
   mockReport,
   mockTranscripts,
 } from "./mockData";
+import { templateAudioBrief } from "./audioBrief";
 
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
-export const INTERVIEW_BASE_URL =
-  process.env.NEXT_PUBLIC_INTERVIEW_BASE_URL || "https://eaglepulse.local";
+/** Public URL respondents use for /interview links. Empty = wherever the dashboard is served. */
+export const INTERVIEW_BASE_URL = process.env.NEXT_PUBLIC_INTERVIEW_BASE_URL || "";
+
+/* ------------------------------------------------------------------ */
+/* Force Demo Data                                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Presenter switch (footer): every API call short-circuits to the built-in demo
+ * data, so a live failure can't break a demo and no real calls are placed.
+ * Remembered per browser; also makes /interview run its simulation.
+ */
+const FORCE_DEMO_KEY = "eaglepulse:force-demo";
+let demoForced = false;
+const demoListeners = new Set<() => void>();
+if (typeof window !== "undefined") {
+  try {
+    demoForced = window.localStorage.getItem(FORCE_DEMO_KEY) === "1";
+  } catch {
+    /* storage blocked: default off */
+  }
+}
+
+export const isDemoForced = () => demoForced;
+
+export function setDemoForced(on: boolean) {
+  demoForced = on;
+  try {
+    if (on) window.localStorage.setItem(FORCE_DEMO_KEY, "1");
+    else window.localStorage.removeItem(FORCE_DEMO_KEY);
+  } catch {
+    /* storage blocked: applies to this tab only */
+  }
+  demoListeners.forEach((l) => l());
+}
+
+export function subscribeDemoForced(listener: () => void) {
+  demoListeners.add(listener);
+  return () => {
+    demoListeners.delete(listener);
+  };
+}
+
+class DemoForcedError extends Error {
+  constructor() {
+    super("Force Demo Data is on");
+  }
+}
 
 /* ------------------------------------------------------------------ */
 /* Types                                                               */
@@ -77,6 +124,7 @@ export interface TranscriptTurn {
 
 export type Sentiment = "positive" | "neutral" | "mixed" | "negative";
 export type Consent = "verified" | "anonymous";
+export type Language = "en" | "es";
 
 export interface TranscriptRecord {
   id: string;
@@ -88,6 +136,10 @@ export interface TranscriptRecord {
   sentiment: Sentiment;
   consent: Consent;
   channel: "phone" | "web";
+  /** Interview language; missing on older records means English. */
+  language?: Language;
+  /** The resident's own words agreeing to be quoted by name (verified records only). */
+  consent_evidence?: string | null;
   recording_url: string | null;
   started_at: string;
   turns: TranscriptTurn[];
@@ -105,6 +157,8 @@ export interface QuoteClip {
   clip_start: number;
   clip_end: number;
   recording_url: string | null;
+  /** The resident's own words agreeing to be quoted by name (verified quotes only). */
+  consent_evidence?: string | null;
 }
 
 export interface Theme {
@@ -166,6 +220,71 @@ export interface GrowthReport {
 
 export type SynthesisReport = EditorialReport | GrowthReport;
 
+/* Multi-agent pipeline ------------------------------------------------ */
+
+export const AGENTS = [
+  "Survey Architect",
+  "Ethics & Bias Auditor",
+  "Voice Field Reporter",
+  "Consent Extractor",
+  "Newsroom Synthesizer",
+] as const;
+export type AgentName = (typeof AGENTS)[number];
+
+/** One timed step by one agent (GET /api/trace). */
+export interface TraceEvent {
+  id: string;
+  agent: AgentName;
+  action: string;
+  status: "ok" | "error" | "skipped";
+  detail: string;
+  mode: Mode | null;
+  /** Call id or campaign id the step worked on. */
+  ref: string | null;
+  started_at: string;
+  duration_ms: number;
+}
+
+/* 60-second audio briefing --------------------------------------------- */
+
+export interface BriefNarration {
+  kind: "narration";
+  text: string;
+}
+
+export interface BriefQuote {
+  kind: "quote";
+  quote_id: string;
+  text: string;
+  speaker_label: string;
+  town: string;
+  consent: Consent;
+  recording_url: string | null;
+  clip_start: number | null;
+  clip_end: number | null;
+  /** True only for consent-verified quotes with a recording: a voice can identify someone. */
+  play_real_audio: boolean;
+}
+
+export type BriefSegment = BriefNarration | BriefQuote;
+
+export interface AudioBrief {
+  mode: Mode;
+  title: string;
+  generated_at: string;
+  est_duration_sec: number;
+  /** "gemini" = written by the Newsroom Synthesizer; "template" = built locally from the brief. */
+  source: "gemini" | "template";
+  segments: BriefSegment[];
+}
+
+export interface HealthInfo {
+  gemini: boolean;
+  vapi: boolean;
+  vapi_web: boolean;
+  tts: "elevenlabs" | "openai" | null;
+}
+
 export interface OutreachCall {
   phone: string;
   call_id: string;
@@ -186,12 +305,15 @@ const TIMEOUT_MS = 2500;
 const DESIGN_TIMEOUT_MS = 45_000; // Gemini plan + bias check
 const OUTREACH_TIMEOUT_MS = 60_000; // Vapi dials; must not fall back to mock while real calls go out
 const SYNTHESIZE_TIMEOUT_MS = 120_000; // Gemini reads every transcript
+const AUDIO_BRIEF_TIMEOUT_MS = 45_000; // Gemini scripts the briefing
+const TTS_TIMEOUT_MS = 30_000;
 
 async function request<T>(
   path: string,
   init: RequestInit = {},
   timeoutMs = TIMEOUT_MS,
 ): Promise<T> {
+  if (demoForced) throw new DemoForcedError();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -222,7 +344,7 @@ async function withFallback<T>(
   try {
     result = { data: await live(), source: "live" };
   } catch (err) {
-    console.warn("[EaglePulse] live API failed, using demo data:", err);
+    if (!(err instanceof DemoForcedError)) console.warn("[EaglePulse] live API failed, using demo data:", err);
     result = {
       data: mock(),
       source: "mock",
@@ -295,6 +417,15 @@ export function fetchTranscripts(
   );
 }
 
+/** GET /api/transcripts for auto-refresh: live data only, null on any failure (never mock). */
+export async function fetchTranscriptsLive(mode: Mode): Promise<TranscriptRecord[] | null> {
+  try {
+    return await request<TranscriptRecord[]>(`/api/transcripts?mode=${mode}`);
+  } catch {
+    return null;
+  }
+}
+
 /** POST /api/synthesize */
 export function synthesize(
   mode: Mode,
@@ -309,6 +440,60 @@ export function synthesize(
     () => mockReport(mode),
     1400,
   );
+}
+
+/** GET /api/health, or null when the backend is unreachable. */
+export async function fetchHealth(): Promise<HealthInfo | null> {
+  try {
+    return await request<HealthInfo>("/api/health");
+  } catch {
+    return null;
+  }
+}
+
+/** GET /api/trace?mode=, newest first. Null when the backend is unreachable. */
+export async function fetchTrace(mode: Mode): Promise<TraceEvent[] | null> {
+  try {
+    return await request<TraceEvent[]>(`/api/trace?mode=${mode}&limit=80`);
+  } catch {
+    return null;
+  }
+}
+
+/** POST /api/audio-brief; falls back to a script built locally from the brief. */
+export function generateAudioBrief(
+  mode: Mode,
+  report: SynthesisReport,
+): Promise<ApiResult<AudioBrief>> {
+  return withFallback(
+    () =>
+      request<AudioBrief>("/api/audio-brief", {
+        method: "POST",
+        body: JSON.stringify({ mode, report }),
+      }, AUDIO_BRIEF_TIMEOUT_MS),
+    () => templateAudioBrief(report),
+    600,
+  );
+}
+
+/** POST /api/tts: narration audio when the backend has an ElevenLabs or OpenAI key. */
+export async function fetchSpeech(text: string): Promise<Blob | null> {
+  if (demoForced) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TTS_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${API_URL}/api/tts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+      signal: controller.signal,
+    });
+    return res.ok ? await res.blob() : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -327,6 +512,8 @@ export function formatTimestamp(sec: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-export function interviewLink(slug: string): string {
-  return `${INTERVIEW_BASE_URL.replace(/\/$/, "")}/interview/${slug}`;
+/** Link to the browser voice interview page for a plan (src/app/interview/[slug]). */
+export function interviewLink(slug: string, origin = "http://localhost:3000"): string {
+  const base = INTERVIEW_BASE_URL || origin;
+  return `${base.replace(/\/$/, "")}/interview/${encodeURIComponent(slug)}`;
 }

@@ -3,13 +3,23 @@ EaglePulse API — real backend.
 
 Implements the contract the frontend calls (see frontend src/lib/api.ts):
   GET  /api/health                  config + storage status
-  POST /api/design                  Gemini: persona, 3 neutral questions, journalism bias check
+  POST /api/design                  Gemini: persona + 60-second guide (main question, one "why"
+                                    follow-up, quote-permission check) + journalism bias check
   POST /api/outreach/call           Vapi: place outbound AI interview calls
+  GET  /api/interview/{slug}        config for the public browser-interview page (Vapi web)
+  POST /api/interview/{slug}/calls  browser page registers its Vapi call id
   GET  /api/transcripts?mode=       saved real calls (newest first), then seed demo calls
   POST /api/transcripts             manual ingest of a finished TranscriptRecord
   POST /api/webhook/vapi            Vapi end-of-call-report -> Gemini extraction -> saved
   GET  /api/recordings/{id}         streams a call recording to the browser's <audio>
   POST /api/synthesize              Gemini: EditorialReport or GrowthReport
+  POST /api/audio-brief             Gemini: 60-second "Voices of the Berkshires" script
+  POST /api/tts                     optional narration audio (ElevenLabs or OpenAI key)
+  GET  /api/trace                   timestamped hand-offs between the five agents
+
+The pipeline is five agents, each a separate step with its own trace events:
+  Survey Architect -> Ethics & Bias Auditor -> Voice Field Reporter
+  -> Consent Extractor -> Newsroom Synthesizer
 
 Configuration lives in backend/.env (see .env.example). Without a Gemini key the
 Gemini routes return 503, and without Vapi keys outreach returns 503; the
@@ -30,6 +40,7 @@ import os
 import re
 import time
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, TypeVar
@@ -40,7 +51,7 @@ import httpx
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as gtypes
@@ -73,6 +84,7 @@ VAPI_API = "https://api.vapi.ai"
 VAPI_API_KEY = env("VAPI_API_KEY")
 VAPI_ASSISTANT_ID = env("VAPI_ASSISTANT_ID")
 VAPI_PHONE_NUMBER_ID = env("VAPI_PHONE_NUMBER_ID")
+VAPI_PUBLIC_KEY = env("VAPI_PUBLIC_KEY")  # browser-safe key for the web interview page
 VAPI_MODEL_PROVIDER = env("VAPI_MODEL_PROVIDER")
 VAPI_MODEL = env("VAPI_MODEL")
 VAPI_WEBHOOK_SECRET = env("VAPI_WEBHOOK_SECRET")
@@ -87,11 +99,20 @@ INCLUDE_SEED = env("INCLUDE_SEED_TRANSCRIPTS", "true").lower() not in {"0", "fal
 DEFAULT_MODE: Mode = "growth" if env("DEFAULT_MODE").lower() == "growth" else "editorial"
 PRICE_POINT = env("EAGLE_PRICE_POINT") or "$14.99/mo"
 
+# Optional narration voice for the audio briefing (browser speech is the fallback).
+ELEVENLABS_API_KEY = env("ELEVENLABS_API_KEY")
+ELEVENLABS_VOICE_ID = env("ELEVENLABS_VOICE_ID") or "21m00Tcm4TlvDq8ikWAM"
+OPENAI_API_KEY = env("OPENAI_API_KEY")
+OPENAI_TTS_MODEL = env("OPENAI_TTS_MODEL") or "gpt-4o-mini-tts"
+OPENAI_TTS_VOICE = env("OPENAI_TTS_VOICE") or "alloy"
+TTS_PROVIDER = "elevenlabs" if ELEVENLABS_API_KEY else "openai" if OPENAI_API_KEY else None
+
 MAX_NUMBERS_PER_REQUEST = 25
 MAX_CONCURRENT_DIALS = 5
 
 gemini_client: genai.Client | None = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 VAPI_READY = bool(VAPI_API_KEY and VAPI_ASSISTANT_ID)
+VAPI_WEB_READY = bool(VAPI_PUBLIC_KEY and VAPI_ASSISTANT_ID)
 
 SEED: dict[str, Any] = json.loads((HERE / "seed_data.json").read_text())
 
@@ -102,10 +123,11 @@ SEED: dict[str, Any] = json.loads((HERE / "seed_data.json").read_text())
 
 STORE_PATH = HERE / "transcripts.json"
 store_lock = asyncio.Lock()
+TRACE_LIMIT = 300
 
 
 def _empty_store() -> dict[str, Any]:
-    return {"transcripts": {m: [] for m in MODES}, "calls": {}}
+    return {"transcripts": {m: [] for m in MODES}, "calls": {}, "plans": {}, "trace": []}
 
 
 def _load_store() -> dict[str, Any]:
@@ -122,6 +144,8 @@ def _load_store() -> dict[str, Any]:
     for m in MODES:
         store["transcripts"][m] = list(data.get("transcripts", {}).get(m, []))
     store["calls"] = dict(data.get("calls", {}))
+    store["plans"] = dict(data.get("plans", {}))
+    store["trace"] = list(data.get("trace", []))[-TRACE_LIMIT:]
     return store
 
 
@@ -143,9 +167,29 @@ def transcripts_for(mode: Mode) -> list[dict[str, Any]]:
     return real + [t for t in SEED[mode]["transcripts"] if t["id"] not in real_ids]
 
 
+CONSENT_ASK = re.compile(r"quote you|anonym|anonimato|publique sus palabras|citarl[oe]", re.I)
+
+
+def consent_snippet(record: dict[str, Any]) -> str | None:
+    """The resident's own words agreeing to be quoted by name (verified records only)."""
+    if record.get("consent") != "verified":
+        return None
+    evidence = str(record.get("_consent_evidence") or record.get("consent_evidence") or "").strip()
+    if evidence:
+        return evidence[:240]
+    turns = record.get("turns") or []
+    for i, turn in enumerate(turns):
+        if turn.get("speaker") == "agent" and CONSENT_ASK.search(turn.get("text", "")):
+            answer = next((x for x in turns[i + 1:] if x.get("speaker") == "respondent"), None)
+            if answer and answer.get("text", "").strip():
+                return answer["text"].strip()[:240]
+    return None
+
+
 def public_record(record: dict[str, Any], base_url: str) -> dict[str, Any]:
     """Strip internal `_` fields; point recordings at our proxy route."""
     out = {k: v for k, v in record.items() if not k.startswith("_")}
+    out["consent_evidence"] = consent_snippet(record)
     if record.get("_recording_source"):
         out["recording_url"] = f"{base_url}api/recordings/{urlquote(record['id'])}"
     return out
@@ -153,6 +197,59 @@ def public_record(record: dict[str, Any], base_url: str) -> dict[str, Any]:
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# ==========================================================================
+# Agent trace: every agent step is recorded with real timestamps
+# ==========================================================================
+
+AGENTS = (
+    "Survey Architect",
+    "Ethics & Bias Auditor",
+    "Voice Field Reporter",
+    "Consent Extractor",
+    "Newsroom Synthesizer",
+)
+
+
+async def record_trace(step: dict[str, Any]) -> None:
+    async with store_lock:
+        STORE["trace"].append(step)
+        del STORE["trace"][:-TRACE_LIMIT]
+        save_store()
+
+
+@asynccontextmanager
+async def agent_step(agent: str, action: str, mode: str | None = None, ref: str | None = None):
+    """Time one agent step and append it to the trace, including failures.
+
+    Never enter this while holding store_lock: it takes the lock when it finishes.
+    """
+    assert agent in AGENTS, agent
+    step: dict[str, Any] = {
+        "id": f"tr_{uuid.uuid4().hex[:10]}",
+        "agent": agent,
+        "action": action,
+        "status": "ok",
+        "detail": "",
+        "mode": mode,
+        "ref": ref,
+        "started_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+    }
+    t0 = time.perf_counter()
+    try:
+        yield step
+    except HTTPException as exc:
+        step["status"] = "error"
+        step["detail"] = step["detail"] or str(exc.detail)
+        raise
+    except Exception as exc:
+        step["status"] = "error"
+        step["detail"] = step["detail"] or f"{type(exc).__name__}: {exc}"[:200]
+        raise
+    finally:
+        step["duration_ms"] = round((time.perf_counter() - t0) * 1000)
+        await record_trace(step)
 
 
 # ==========================================================================
@@ -171,10 +268,11 @@ app.add_middleware(
 @app.on_event("startup")
 async def _startup_report() -> None:
     log.info(
-        "EaglePulse: Gemini %s (%s) · Vapi %s · webhook %s · %d saved calls",
+        "EaglePulse: Gemini %s (%s) · Vapi phone %s · Vapi web %s · webhook %s · %d saved calls",
         "ON" if gemini_client else "OFF (no GEMINI_API_KEY)",
         GEMINI_MODEL,
         "ON" if VAPI_READY else "OFF (no VAPI_API_KEY / VAPI_ASSISTANT_ID)",
+        "ON" if VAPI_WEB_READY else "OFF (no VAPI_PUBLIC_KEY / VAPI_ASSISTANT_ID)",
         webhook_url(redacted=True) or "set on the Vapi assistant",
         sum(len(v) for v in STORE["transcripts"].values()),
     )
@@ -186,15 +284,18 @@ async def _startup_report() -> None:
 
 EAGLE_CONTEXT = f"""\
 ABOUT THE BERKSHIRE EAGLE
-- Daily newspaper for Berkshire County in western Massachusetts, based in Pittsfield.
+- Daily newspaper for Berkshire County in western Massachusetts, based in Pittsfield. A lean
+  newsroom covers all 32 cities and towns in the county.
 - Coverage area: Pittsfield; North County (North Adams, Adams, Williamstown, Clarksburg,
   Cheshire); central Berkshires (Lenox, Lee, Dalton, Hinsdale); South County (Great
   Barrington, Stockbridge, Sheffield, Egremont, New Marlborough); and the hill towns
   (e.g. Becket, Otis, Sandisfield, Monterey, Tyringham, Washington, Peru, Windsor, Savoy).
 - Audience mixes year-round residents with second-home owners and seasonal visitors.
 - Current digital subscription offer: {PRICE_POINT}.
-- EaglePulse interviews residents by AI voice call (phone or browser). Residents are told
-  they are talking to an AI, and are quoted by name only with explicit consent."""
+- EaglePulse runs 60-second AI voice interviews with residents, by phone or in the browser:
+  one main question, one follow-up on why they feel that way, then a quote-permission check.
+  Residents are told they are talking to an AI, and are quoted by first name and town only
+  with explicit consent."""
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -268,12 +369,20 @@ class BiasCheckOut(BaseModel):
     changes: list[str]
 
 
-class DesignOut(BaseModel):
+class DraftOut(BaseModel):
+    """Survey Architect output: the guide as first drafted."""
     target_persona: PersonaOut
     interview_goal: str
-    questions: list[QuestionOut]
-    bias_check: BiasCheckOut
+    main_question: str
+    follow_up: str = Field(description="The ONE follow-up that digs into why the resident feels that way.")
     est_call_length_sec: int
+
+
+class AuditOut(BaseModel):
+    """Ethics & Bias Auditor output: final questions plus the bias check."""
+    main_question: QuestionOut
+    follow_up: QuestionOut
+    bias_check: BiasCheckOut
 
 
 MODE_BRIEF: dict[Mode, str] = {
@@ -284,19 +393,14 @@ MODE_BRIEF: dict[Mode, str] = {
     "growth": (
         "SUBSCRIPTION GROWTH MODE: the newsroom wants to learn what would make local news worth "
         "paying for, and what stops people (price, friction, free alternatives, coverage gaps). "
-        "Explore value before price. Mention a price only as a neutral fact, never as an anchor "
-        "in the first question."
+        "If the research question is about a specific price, state it once as a neutral fact "
+        "(no 'just', 'only', or civic-guilt framing) and ask for the resident's honest reaction. "
+        "Otherwise explore value without naming a price."
     ),
 }
 
-DESIGN_SYSTEM = f"""\
-You are the research editor of EaglePulse, The Berkshire Eagle's community listening desk.
-You turn an editor's research question into a short AI voice interview with local residents,
-and you run a strict JOURNALISM BIAS CHECK on every question.
-
-{EAGLE_CONTEXT}
-
-JOURNALISM BIAS CHECK — every final question must be:
+BIAS_RULES = """\
+JOURNALISM BIAS CHECK - every final question must be:
 - open-ended (cannot be answered with yes/no);
 - neutral: no leading frames ("Don't you think...", "Wouldn't you agree..."), no loaded or
   emotional words, no blame or intent attributed to people or institutions;
@@ -306,68 +410,142 @@ JOURNALISM BIAS CHECK — every final question must be:
 - free of newsroom jargon ("casual readers", "engagement", "conversion", "paywall") unless
   residents would use the word themselves;
 - free of political candidates, parties, and ballot questions;
-- free of suggested answers or example topics that could prime the resident.
+- free of suggested answers or example topics that could prime the resident."""
 
-PROCESS
-1. Draft each question the way the editor's framing would naturally produce it.
-2. Apply the bias check. If a draft needed changes, put the draft in original_text and the
-   corrected version in text, and add one entry to bias_check.changes naming the question,
-   quoting the problem phrase, and saying what changed. If a draft was already neutral, set
-   original_text to null.
-3. bias_check.status is "passed" when every FINAL question is neutral (even if drafts had to
-   be rewritten). Use "flagged" only if the research question rests on a premise you could
-   not neutralize, or targets a sensitive group or topic that needs an editor's judgment.
-   bias_check.summary is one sentence starting with "Passed:" or "Flagged:".
+ARCHITECT_SYSTEM = f"""\
+You are the Survey Architect on EaglePulse, The Berkshire Eagle's community listening desk.
+You turn one newsroom or business question into a tight 60-second AI voice interview guide
+for local residents.
 
-OUTPUT
-- questions: exactly 3, in interview order: (1) a broad opener grounded in the resident's
-  own experience, (2) lived impact and specifics, (3) a forward-looking or sourcing question.
-  Each under 30 words, conversational, and easy to follow when heard on a phone call.
-- target_persona: who should be called (short label, 1–2 sentence description, 2–4
+{EAGLE_CONTEXT}
+
+THE 60-SECOND GUIDE
+- main_question: the ONE question the interview is built around. Grounded in the resident's
+  own experience, under 25 words, easy to follow when heard on a phone. Stay close to the
+  editor's intent.
+- follow_up: the ONE follow-up the agent asks after hearing the answer, digging into WHY the
+  resident feels that way. Under 15 words. The voice agent adapts it to what the resident
+  actually said, so write default wording that works for any answer.
+- Do not write a quote-permission question; it is added automatically.
+- A separate Ethics & Bias Auditor reviews your questions for neutrality next.
+
+ALSO OUTPUT
+- target_persona: who should be interviewed (short label, 1-2 sentence description, 2-4
   screening criteria).
 - interview_goal: one sentence telling the voice agent what the interview is trying to learn.
-- est_call_length_sec: between 90 and 180."""
+- est_call_length_sec: between 45 and 90 (aim for 60)."""
 
+AUDITOR_SYSTEM = f"""\
+You are the Ethics & Bias Auditor on EaglePulse, The Berkshire Eagle's community listening
+desk. You review the interview guide drafted by the Survey Architect before any resident
+hears it.
 
-FIRST_MESSAGE: dict[Mode, str] = {
+{EAGLE_CONTEXT}
+
+{BIAS_RULES}
+
+FOR EACH OF main_question AND follow_up
+- If the draft passes, return it unchanged in text and set original_text to null.
+- If it needs changes, put the draft in original_text and the corrected question in text, and
+  add one entry to bias_check.changes naming which question ("Main question" or "Follow-up"),
+  quoting the problem phrase, and saying what changed.
+- intent: one sentence for editors on what the question surfaces.
+- Keep main_question under 25 words and follow_up under 15 words. The follow-up must still ask
+  why the resident feels the way they do.
+
+bias_check.status is "passed" when both FINAL questions are neutral (even if drafts had to be
+rewritten). Use "flagged" only if the research question rests on a premise you could not
+neutralize, or targets a sensitive group or topic that needs an editor's judgment.
+bias_check.summary is one sentence starting with "Passed:" or "Flagged:"."""
+
+CONSENT_QUESTION = (
+    "Would it be OK for The Berkshire Eagle to quote you by first name and town, "
+    "or would you prefer to stay anonymous?"
+)
+CONSENT_QUESTION_ES = (
+    "¿Está bien que The Berkshire Eagle publique sus palabras con su nombre de pila y su pueblo, "
+    "o prefiere quedar en el anonimato?"
+)
+Lang = Literal["en", "es"]
+
+WEB_FIRST_MESSAGE_ES: dict[Mode, str] = {
     "editorial": (
-        "Hi, this is an AI research interviewer calling for The Berkshire Eagle newsroom. "
-        "Do you have about two minutes to talk about what's going on in your town?"
+        "Hola, soy un entrevistador de inteligencia artificial de la redacción de The Berkshire Eagle. "
+        "Gracias por pasar. ¿Tiene más o menos un minuto para contarnos qué está pasando en su pueblo?"
     ),
     "growth": (
-        "Hi, this is an AI research interviewer calling for The Berkshire Eagle. "
-        "Do you have about two minutes to share how you keep up with local news?"
+        "Hola, soy un entrevistador de inteligencia artificial de The Berkshire Eagle. Gracias por pasar. "
+        "¿Tiene más o menos un minuto para contarnos cómo se mantiene al día con las noticias locales?"
     ),
 }
 
+SPANISH_DIRECTIVE = f"""
 
-def voice_system_prompt(mode: Mode, goal: str, questions: list[dict[str, Any]], est_sec: int) -> str:
-    """Deterministic call script: safety and consent rules never depend on the LLM."""
-    numbered = "\n".join(f"{i}. {q['text']}" for i, q in enumerate(questions, 1))
-    minutes = max(2.0, round(est_sec / 60 + 0.5, 1))
+LANGUAGE
+- This interview is in Spanish. Speak Spanish for the whole conversation and address the resident as "usted".
+- Translate the questions above naturally, keeping their meaning and neutrality exactly.
+- Ask for quote permission in Spanish: "{CONSENT_QUESTION_ES}"
+- If the resident would rather speak English, switch to English.
+- In a crisis, give 988 (press 2 for Spanish); in an emergency, 911."""
+
+# Deepgram nova-3 "multi" transcribes Spanish and English, including switching mid-sentence.
+SPANISH_TRANSCRIBER = {"provider": "deepgram", "model": "nova-3", "language": "multi"}
+
+CONSENT_CHANGE = (
+    "Added a quote-permission check: residents choose to be quoted by first name and town, "
+    "or stay anonymous."
+)
+
+
+FIRST_MESSAGE: dict[str, dict[Mode, str]] = {
+    "phone": {
+        "editorial": (
+            "Hi, this is an AI research interviewer calling for The Berkshire Eagle newsroom. "
+            "Do you have about a minute to tell us what's going on in your town?"
+        ),
+        "growth": (
+            "Hi, this is an AI research interviewer calling for The Berkshire Eagle. "
+            "Do you have about a minute to share how you keep up with local news?"
+        ),
+    },
+    "web": {
+        "editorial": (
+            "Hi, I'm an AI research interviewer for The Berkshire Eagle newsroom. Thanks for "
+            "stopping by. Do you have about a minute to tell us what's going on in your town?"
+        ),
+        "growth": (
+            "Hi, I'm an AI research interviewer for The Berkshire Eagle. Thanks for stopping by. "
+            "Do you have about a minute to share how you keep up with local news?"
+        ),
+    },
+}
+
+
+def voice_system_prompt(mode: Mode, goal: str, main_q: str, follow_up: str, est_sec: int) -> str:
+    """Deterministic interview script: safety and consent rules never depend on the LLM."""
     price_rule = (
-        f"\n- Mention the subscription price ({PRICE_POINT}) only if the respondent asks, or after "
-        "they have described what they value. Never pressure, discount, or sell."
+        f"\n- Don't mention the subscription price ({PRICE_POINT}) beyond what the questions above say, "
+        "unless the respondent asks. Never pressure, discount, or sell."
         if mode == "growth"
         else ""
     )
-    return f"""You are a research interviewer calling on behalf of The Berkshire Eagle's newsroom. You are an AI; say so in your first sentence.
+    return f"""You are a research interviewer for The Berkshire Eagle newsroom, talking with a Berkshire County resident by phone or in their web browser. You are an AI; say so in your first sentence.
 
 GOAL: {goal.strip()} You are listening, not reporting or persuading.
 
-QUESTIONS (ask in order)
-{numbered}
+THE INTERVIEW (about {est_sec} seconds)
+1. Ask the main question: "{main_q}"
+2. Listen to the whole answer. Then ask exactly ONE follow-up that digs into why they feel that way, built on the specific thing they said. Default wording: "{follow_up}"
+3. Ask for quote permission: "{CONSENT_QUESTION}" Treat anything other than a clear yes as anonymous.
+4. Thank them and end the conversation.
 
 RULES
-- After each answer you may ask ONE short, neutral follow-up if the respondent mentions a specific place, institution, number, or personal impact ("Can you say more about that?", "When did you first notice it?").
+- One follow-up only. Do not add other questions or change the topic.
 - Never agree, disagree, or offer facts or opinions about the issue. Never suggest topics or answers.
 - Do not name political candidates, parties, or ballot questions unless the respondent does first.{price_rule}
-- If the respondent asks to stop, thank them and end the call right away.
+- If the respondent asks to stop, thank them and end right away.
 - If the respondent is in distress or describes an emergency, give them 911 / 988 and end the interview politely.
-- Keep the call under {minutes:g} minutes.
-
-CONSENT (required before ending)
-Ask: "Would it be OK for The Berkshire Eagle to quote you by first name and town, or would you prefer to stay anonymous?" Treat anything other than a clear yes as anonymous. Then thank them and end the call."""
+- Keep the whole conversation to about a minute. Let people finish their thought, but don't open new topics."""
 
 
 @app.get("/api/health")
@@ -379,6 +557,8 @@ def health() -> dict[str, Any]:
         "gemini_model": GEMINI_MODEL,
         "vapi": VAPI_READY,
         "vapi_phone_number": bool(VAPI_PHONE_NUMBER_ID),
+        "vapi_web": VAPI_WEB_READY,
+        "tts": TTS_PROVIDER,
         "webhook_url": webhook_url(redacted=True),
         "saved_transcripts": {m: len(STORE["transcripts"][m]) for m in MODES},
         "include_seed": INCLUDE_SEED,
@@ -387,35 +567,75 @@ def health() -> dict[str, Any]:
 
 @app.post("/api/design")
 async def design(req: DesignRequest) -> dict[str, Any]:
-    out = await gemini_json(
-        DesignOut,
-        system=DESIGN_SYSTEM,
-        prompt=f"{MODE_BRIEF[req.mode]}\n\nEDITOR'S RESEARCH QUESTION:\n{req.research_question.strip()}",
-        thinking_budget=1024,
-    )
-    if len(out.questions) < 3:
-        raise HTTPException(502, "Gemini returned fewer than 3 questions; try again")
+    rq = req.research_question.strip()
+    async with agent_step("Survey Architect", "Draft 60-second interview guide", req.mode) as step:
+        draft = await gemini_json(
+            DraftOut,
+            system=ARCHITECT_SYSTEM,
+            prompt=f"{MODE_BRIEF[req.mode]}\n\nEDITOR'S RESEARCH QUESTION:\n{rq}",
+            thinking_budget=512,
+        )
+        step["detail"] = f"Drafted a 2-question guide for {draft.target_persona.label}"
 
-    questions: list[dict[str, Any]] = []
-    for i, q in enumerate(out.questions[:3], 1):
-        item: dict[str, Any] = {"id": f"q{i}", "text": q.text.strip(), "intent": q.intent.strip()}
+    async with agent_step("Ethics & Bias Auditor", "Audit questions for bias", req.mode) as step:
+        out = await gemini_json(
+            AuditOut,
+            system=AUDITOR_SYSTEM,
+            prompt=(
+                f"{MODE_BRIEF[req.mode]}\n\nEDITOR'S RESEARCH QUESTION:\n{rq}\n\n"
+                f"DRAFT GUIDE FROM THE SURVEY ARCHITECT\nmain_question: {draft.main_question}\n"
+                f"follow_up: {draft.follow_up}"
+            ),
+            thinking_budget=1024,
+        )
+        rewrites = sum(
+            1
+            for q in (out.main_question, out.follow_up)
+            if (q.original_text or "").strip() and q.original_text.strip() != q.text.strip()
+        )
+        step["detail"] = (
+            f"{out.bias_check.status.title()}: {rewrites} question(s) rewritten, quote-permission check added"
+        )
+
+    def item(qid: str, q: QuestionOut) -> dict[str, Any]:
+        out_q: dict[str, Any] = {"id": qid, "text": q.text.strip(), "intent": q.intent.strip()}
         draft = (q.original_text or "").strip()
-        if draft and draft.lower() != item["text"].lower():
-            item["original_text"] = draft
-        questions.append(item)
+        if draft and draft.lower() != out_q["text"].lower():
+            out_q["original_text"] = draft
+        return out_q
 
-    est = min(180, max(90, out.est_call_length_sec))
-    return {
+    # The 60-second guide: one main question, one "why" follow-up, the quote-permission check.
+    questions = [
+        item("q1", out.main_question),
+        item("q2", out.follow_up),
+        {
+            "id": "q3",
+            "text": CONSENT_QUESTION,
+            "intent": "Quote-permission check. Anything other than a clear yes is logged as anonymous.",
+        },
+    ]
+    bias = out.bias_check.model_dump()
+    bias["changes"] = [c for c in bias["changes"] if c.strip()] + [CONSENT_CHANGE]
+
+    est = min(90, max(45, draft.est_call_length_sec))
+    plan = {
         "id": f"plan_{req.mode[:2]}_{uuid.uuid4().hex[:8]}",
         "mode": req.mode,
-        "research_question": req.research_question.strip(),
-        "target_persona": out.target_persona.model_dump(),
+        "research_question": rq,
+        "target_persona": draft.target_persona.model_dump(),
         "questions": questions,
-        "bias_check": out.bias_check.model_dump(),
-        "system_prompt": voice_system_prompt(req.mode, out.interview_goal, questions, est),
+        "bias_check": bias,
+        "system_prompt": voice_system_prompt(
+            req.mode, draft.interview_goal, questions[0]["text"], questions[1]["text"], est
+        ),
         "share_slug": f"berkshire-{uuid.uuid4().hex[:6]}",
         "est_call_length_sec": est,
     }
+    # Saved so the shareable browser-interview link can find it later.
+    async with store_lock:
+        STORE["plans"][plan["share_slug"]] = {**plan, "_created_at": now_iso()}
+        save_store()
+    return plan
 
 
 # ==========================================================================
@@ -456,7 +676,7 @@ async def start_vapi_call(
     client: httpx.AsyncClient, number: str, req: OutreachRequest, campaign_id: str, system_prompt: str
 ) -> dict[str, Any]:
     overrides: dict[str, Any] = {
-        "firstMessage": FIRST_MESSAGE[req.mode],
+        "firstMessage": FIRST_MESSAGE["phone"][req.mode],
         # The assistant's system prompt should contain {{eaglepulse_system_prompt}}.
         "variableValues": {
             "eaglepulse_system_prompt": system_prompt,
@@ -514,20 +734,26 @@ async def outreach(req: OutreachRequest) -> dict[str, Any]:
     for raw in dict.fromkeys(n.strip() for n in req.phone_numbers if n.strip()):
         number = to_e164(raw)
         if number:
-            to_dial.append(number)
+            if number not in to_dial:  # dedupe after normalizing: never call a resident twice
+                to_dial.append(number)
         else:
             calls.append({"phone": raw, "call_id": f"invalid_{uuid.uuid4().hex[:8]}", "status": "failed", "error": "Not a valid phone number"})
 
-    sem = asyncio.Semaphore(MAX_CONCURRENT_DIALS)
-    async with httpx.AsyncClient(
-        timeout=20, headers={"Authorization": f"Bearer {VAPI_API_KEY}"}
-    ) as client:
+    async with agent_step("Voice Field Reporter", "Dispatch phone interviews via Vapi", req.mode, ref=campaign_id) as step:
+        sem = asyncio.Semaphore(MAX_CONCURRENT_DIALS)
+        async with httpx.AsyncClient(
+            timeout=20, headers={"Authorization": f"Bearer {VAPI_API_KEY}"}
+        ) as client:
 
-        async def dial(number: str) -> dict[str, Any]:
-            async with sem:
-                return await start_vapi_call(client, number, req, campaign_id, system_prompt)
+            async def dial(number: str) -> dict[str, Any]:
+                async with sem:
+                    return await start_vapi_call(client, number, req, campaign_id, system_prompt)
 
-        calls += await asyncio.gather(*(dial(n) for n in to_dial))
+            calls += await asyncio.gather(*(dial(n) for n in to_dial))
+        queued = sum(c["status"] != "failed" for c in calls)
+        step["detail"] = f"{queued} call(s) queued, {len(calls) - queued} failed"
+        if not queued:
+            step["status"] = "error"
 
     async with store_lock:
         for c in calls:
@@ -536,12 +762,102 @@ async def outreach(req: OutreachRequest) -> dict[str, Any]:
                     "campaign_id": campaign_id,
                     "plan_id": req.plan_id,
                     "mode": req.mode,
+                    "channel": "phone",
                     "phone_last4": c["phone"][-4:],
                     "status": c["status"],
                     "created_at": now_iso(),
                 }
+        # Keep the browser link in step with a script the editor edited before launching.
+        if req.system_prompt.strip():
+            for plan in STORE["plans"].values():
+                if plan["id"] == req.plan_id:
+                    plan["system_prompt"] = req.system_prompt.strip()
         save_store()
     return {"campaign_id": campaign_id, "calls": calls}
+
+
+# ==========================================================================
+# Browser interviews: /interview/{slug} on the frontend
+# ==========================================================================
+
+def find_plan(slug: str) -> dict[str, Any] | None:
+    if slug == "latest":  # bare /interview: newest saved plan, else the demo plan
+        if STORE["plans"]:
+            return max(STORE["plans"].values(), key=lambda p: p.get("_created_at", ""))
+        return SEED[DEFAULT_MODE]["plan"]
+    if slug in STORE["plans"]:
+        return STORE["plans"][slug]
+    for m in MODES:  # demo links (berkshire-01, berkshire-bundle-01)
+        if SEED[m]["plan"].get("share_slug") == slug:
+            return SEED[m]["plan"]
+    return None
+
+
+@app.get("/api/interview/{slug}")
+def interview_config(slug: str, lang: Lang = "en") -> dict[str, Any]:
+    """Everything the public interview page needs to start a Vapi web call (English or Spanish)."""
+    plan = find_plan(slug)
+    if not plan:
+        raise HTTPException(404, "This interview link doesn't exist or has expired")
+    mode: Mode = plan["mode"]
+    spanish = lang == "es"
+    overrides: dict[str, Any] = {
+        "firstMessage": WEB_FIRST_MESSAGE_ES[mode] if spanish else FIRST_MESSAGE["web"][mode],
+        "variableValues": {
+            "eaglepulse_system_prompt": plan["system_prompt"] + (SPANISH_DIRECTIVE if spanish else ""),
+            "eaglepulse_mode": mode,
+            "eaglepulse_plan_id": plan["id"],
+            "eaglepulse_language": lang,
+        },
+        "metadata": {"plan_id": plan["id"], "mode": mode, "slug": slug, "channel": "web", "language": lang},
+    }
+    if spanish:
+        # The assistant's voice must also speak Spanish (e.g. an ElevenLabs multilingual voice).
+        overrides["transcriber"] = SPANISH_TRANSCRIBER
+    # The webhook secret must never reach a browser. Without a secret the per-call server URL
+    # is safe to share; with one, set the Server URL on the assistant in the Vapi dashboard.
+    if PUBLIC_BASE_URL and not VAPI_WEBHOOK_SECRET:
+        overrides["server"] = {"url": webhook_url()}
+    return {
+        "slug": plan.get("share_slug", slug),
+        "mode": mode,
+        "language": lang,
+        "est_call_length_sec": plan.get("est_call_length_sec", 60),
+        "guide": [q["text"] for q in plan.get("questions", [])],
+        # Always sent, so the page can also run with NEXT_PUBLIC_VAPI_* keys set on the frontend.
+        "assistant_overrides": overrides,
+        "vapi": {"public_key": VAPI_PUBLIC_KEY, "assistant_id": VAPI_ASSISTANT_ID} if VAPI_WEB_READY else None,
+    }
+
+
+class WebCallRequest(BaseModel):
+    call_id: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
+    language: Lang = "en"
+
+
+@app.post("/api/interview/{slug}/calls", status_code=201)
+async def register_web_call(slug: str, req: WebCallRequest) -> dict[str, str]:
+    """The interview page reports its Vapi call id so the webhook can file it under the right plan."""
+    plan = find_plan(slug)
+    if not plan:
+        raise HTTPException(404, "Unknown interview link")
+    async with agent_step("Voice Field Reporter", "Start browser interview", plan["mode"], ref=req.call_id) as step:
+        async with store_lock:
+            STORE["calls"].setdefault(req.call_id, {
+                "campaign_id": f"web_{slug}",
+                "plan_id": plan["id"],
+                "mode": plan["mode"],
+                "channel": "web",
+                "language": req.language,
+                "status": "in-progress",
+                "created_at": now_iso(),
+            })
+            save_store()
+        step["detail"] = (
+            f"Resident opened the {'Spanish' if req.language == 'es' else 'English'} browser interview "
+            f"for plan {plan['id']}"
+        )
+    return {"call_id": req.call_id}
 
 
 # ==========================================================================
@@ -761,8 +1077,19 @@ async def process_end_of_call(msg: dict[str, Any]) -> None:
     meta = STORE["calls"].get(call_id) or call_metadata(msg)
     mode: Mode = meta.get("mode") if meta.get("mode") in MODES else DEFAULT_MODE
     turns = extract_turns(msg)
+    channel = meta.get("channel") or ("web" if "web" in str(call.get("type", "")).lower() else "phone")
+    has_speech = any(t["speaker"] == "respondent" for t in turns)
 
-    if not any(t["speaker"] == "respondent" for t in turns):
+    async with agent_step("Voice Field Reporter", "Receive end-of-call report", mode, ref=call_id) as step:
+        step["detail"] = (
+            f"{channel.title()} interview: {len(turns)} turns, {int(round(call_duration(msg, turns)))}s, "
+            f"ended by {msg.get('endedReason') or 'unknown'}"
+        )
+        if not has_speech:
+            step["status"] = "skipped"
+            step["detail"] = f"No resident speech ({msg.get('endedReason') or 'no answer'}); not saved"
+
+    if not has_speech:
         log.info("Call %s ended (%s) with no resident speech; not saved", call_id, msg.get("endedReason"))
         async with store_lock:
             if call_id in STORE["calls"]:
@@ -772,7 +1099,13 @@ async def process_end_of_call(msg: dict[str, Any]) -> None:
 
     info: CallInfoOut | None = None
     try:
-        info = await extract_call_info(turns)
+        async with agent_step("Consent Extractor", "Tag town, sentiment and quote consent", mode, ref=call_id) as step:
+            info = await extract_call_info(turns)
+            ok_consent = bool(info.quote_consent == "verified" and info.first_name and info.consent_evidence.strip())
+            step["detail"] = (
+                f"{format_town(info.town)} · {info.sentiment} · "
+                f"{'quote consent verified' if ok_consent else 'anonymous'}"
+            )
     except Exception as exc:  # noqa: BLE001 — never lose a call because extraction failed
         log.error("Gemini extraction failed for call %s; saving as anonymous for review: %s", call_id, exc)
 
@@ -795,7 +1128,8 @@ async def process_end_of_call(msg: dict[str, Any]) -> None:
         "duration_sec": int(round(call_duration(msg, turns))),
         "sentiment": info.sentiment if info else "neutral",
         "consent": "verified" if verified else "anonymous",
-        "channel": "web" if "web" in str(call.get("type", "")).lower() else "phone",
+        "channel": channel,
+        "language": "es" if meta.get("language") == "es" else "en",
         "recording_url": None,
         "started_at": msg.get("startedAt") or call.get("startedAt") or now_iso(),
         "turns": turns,
@@ -994,6 +1328,8 @@ def transcript_block(t: dict[str, Any]) -> str:
     lines = [
         f"### transcript_id={t['id']} | town={t['town']} | consent={t['consent']} | "
         f"sentiment={t['sentiment']} | {t['duration_sec']}s"
+        + (" | language=Spanish (quote it in Spanish, exactly as said; never translate quotes)"
+           if t.get("language") == "es" else "")
     ]
     lines += [
         f"[{tt.get('t', 0)}s] {'AGENT' if tt['speaker'] == 'agent' else 'RESIDENT'}: {tt['text']}"
@@ -1030,6 +1366,7 @@ def verify_quotes(
                     "clip_start": int(start),
                     "clip_end": int(round(end)),
                     "recording_url": pub.get("recording_url"),
+                    "consent_evidence": pub["consent_evidence"],
                 })
                 break
         else:
@@ -1054,18 +1391,30 @@ async def synthesize(req: SynthesizeRequest, request: Request) -> dict[str, Any]
     clamp = lambda c: max(0, min(n, int(c)))  # noqa: E731
 
     if req.mode == "editorial":
-        ed = await gemini_json(EditorialOut, system=EDITORIAL_SYNTH_SYSTEM, prompt=prompt, thinking_budget=2048)
+        async with agent_step("Newsroom Synthesizer", "Write editorial brief", "editorial") as step:
+            ed = await gemini_json(EditorialOut, system=EDITORIAL_SYNTH_SYSTEM, prompt=prompt, thinking_budget=2048)
+            quotes = verify_quotes(ed.quotes, by_id, "editorial", base)
+            step["detail"] = (
+                f"{n} interviews -> {len(ed.themes)} themes, {len(quotes)} verbatim-checked quotes "
+                f"({len(ed.quotes) - len(quotes)} dropped), {min(3, len(ed.pitches))} pitches"
+            )
         return {
             "mode": "editorial",
             "generated_at": now_iso(),
             "respondent_total": n,
             "pulse_summary": ed.pulse_summary.strip(),
             "themes": [{**th.model_dump(), "respondent_count": clamp(th.respondent_count)} for th in ed.themes],
-            "quotes": verify_quotes(ed.quotes, by_id, "editorial", base),
+            "quotes": quotes,
             "pitches": [p.model_dump() for p in ed.pitches[:3]],
         }
 
-    gr = await gemini_json(GrowthOut, system=GROWTH_SYNTH_SYSTEM, prompt=prompt, thinking_budget=2048)
+    async with agent_step("Newsroom Synthesizer", "Write growth brief", "growth") as step:
+        gr = await gemini_json(GrowthOut, system=GROWTH_SYNTH_SYSTEM, prompt=prompt, thinking_budget=2048)
+        g_quotes = verify_quotes(gr.quotes, by_id, "growth", base)
+        step["detail"] = (
+            f"{n} interviews -> {len(gr.objections)} objections, {len(g_quotes)} verbatim-checked quotes, "
+            f"{min(3, len(gr.copy_rewrites))} copy rewrites"
+        )
     resident_text = _norm(" ".join(tt["text"] for t in pool for tt in t["turns"] if tt["speaker"] == "respondent"))
     copy_items = []
     for c in gr.copy_rewrites[:3]:
@@ -1085,7 +1434,191 @@ async def synthesize(req: SynthesizeRequest, request: Request) -> dict[str, Any]
             {**o.model_dump(), "respondent_count": clamp(o.respondent_count)}
             for o in sorted(gr.objections, key=lambda o: -o.respondent_count)
         ],
-        "quotes": verify_quotes(gr.quotes, by_id, "growth", base),
+        "quotes": g_quotes,
         "copy": copy_items,
         "copy_caveat": gr.copy_caveat.strip(),
     }
+
+
+# ==========================================================================
+# GET /api/trace
+# ==========================================================================
+
+@app.get("/api/trace")
+def get_trace(mode: Mode | None = None, limit: int = Query(60, ge=1, le=TRACE_LIMIT)) -> list[dict[str, Any]]:
+    """Newest-first agent steps; steps with no mode (shared) appear in both modes."""
+    events = [e for e in STORE["trace"] if mode is None or e.get("mode") in (None, mode)]
+    return list(reversed(events[-limit:]))
+
+
+# ==========================================================================
+# POST /api/audio-brief  (Newsroom Synthesizer)
+# ==========================================================================
+
+class AudioBriefRequest(BaseModel):
+    mode: Mode
+    report: dict[str, Any]
+
+
+class BriefSegmentOut(BaseModel):
+    kind: Literal["narration", "quote"]
+    text: str = Field(description="Narration read aloud by the host. Empty for kind=quote.")
+    quote_id: str | None = Field(description="For kind=quote, the id of the quote to play; otherwise null.")
+
+
+class AudioBriefOut(BaseModel):
+    title: str
+    segments: list[BriefSegmentOut]
+
+
+AUDIO_BRIEF_SYSTEM = f"""\
+You are the Newsroom Synthesizer on EaglePulse, The Berkshire Eagle's community listening desk.
+Write a 60-second public-radio-style audio briefing, "Voices of the Berkshires", from a finished
+brief and its verified resident quotes.
+
+{EAGLE_CONTEXT}
+
+FORMAT
+- segments alternate narration and quote, starting and ending with narration.
+- Feature 3 or 4 quotes by quote_id. Each is played or read exactly as given, so never repeat
+  or paraphrase a quote in narration.
+- Right before each quote, narration attributes it using that quote's speaker_label and town
+  exactly as given (e.g. "Darnell W. in Pittsfield put it this way." or "A Lenox resident, who
+  asked not to be named, told us."). Never give an anonymous speaker a name.
+- Open with "This is Voices of the Berkshires from The Berkshire Eagle." Close with a one-line
+  sign-off that says how many residents EaglePulse heard from.
+- All narration together: 110 to 140 words. Short sentences, present tense, warm and plain,
+  written for the ear. Use only facts that are in the brief.
+- title: a short episode headline."""
+
+
+def _words(text: str) -> int:
+    return len(text.split())
+
+
+def brief_quote_segment(q: dict[str, Any]) -> dict[str, Any]:
+    start, end = q.get("clip_start"), q.get("clip_end")
+    has_clip = bool(q.get("recording_url")) and isinstance(start, (int, float)) and isinstance(end, (int, float))
+    return {
+        "kind": "quote",
+        "quote_id": str(q["id"]),
+        "text": str(q["quote"]),
+        "speaker_label": str(q.get("speaker_label") or "A Berkshire County resident"),
+        "town": str(q.get("town") or ""),
+        "consent": q.get("consent") if q.get("consent") in ("verified", "anonymous") else "anonymous",
+        "recording_url": q.get("recording_url"),
+        "clip_start": start,
+        "clip_end": end,
+        # A voice can identify someone: only consented speakers are heard in their own voice.
+        "play_real_audio": has_clip and q.get("consent") == "verified",
+    }
+
+
+@app.post("/api/audio-brief")
+async def audio_brief(req: AudioBriefRequest) -> dict[str, Any]:
+    report = req.report
+    quotes = [q for q in report.get("quotes") or [] if isinstance(q, dict) and q.get("id") and q.get("quote")]
+    if not quotes:
+        raise HTTPException(422, "This brief has no verified quotes to feature")
+    by_id = {str(q["id"]): q for q in quotes}
+    total = report.get("respondent_total") or len({q.get("transcript_id") for q in quotes})
+
+    if req.mode == "editorial":
+        summary = (
+            f"COMMUNITY PULSE:\n{report.get('pulse_summary', '')}\n\nTHEMES:\n"
+            + "\n".join(f"- {t.get('label')}: {t.get('description')}" for t in report.get("themes") or [])
+            + "\n\nSTORY PITCHES:\n"
+            + "\n".join(f"- {p.get('headline')} ({p.get('town')})" for p in report.get("pitches") or [])
+        )
+    else:
+        summary = (
+            f"HEADLINE FINDING:\n{report.get('headline_finding', '')}\n\nPRICE TESTED: {report.get('price_point', PRICE_POINT)}\n\n"
+            "WILLINGNESS TO PAY:\n"
+            + "\n".join(f"- {b.get('label')}: {b.get('respondent_count')} ({b.get('detail')})" for b in report.get("willingness_to_pay") or [])
+            + "\n\nOBJECTIONS:\n"
+            + "\n".join(f"- {o.get('label')}: {o.get('respondent_count')}" for o in report.get("objections") or [])
+        )
+    quote_list = "\n".join(
+        f"- quote_id={q['id']} | speaker_label={q.get('speaker_label')} | town={q.get('town')} | "
+        f"consent={q.get('consent')} | topic={q.get('topic')} | \"{q['quote']}\""
+        for q in quotes
+    )
+    prompt = f"RESIDENTS INTERVIEWED: {total}\n\n{summary}\n\nVERIFIED QUOTES:\n{quote_list}"
+
+    async with agent_step("Newsroom Synthesizer", "Script 60s audio briefing", req.mode) as step:
+        out = await gemini_json(AudioBriefOut, system=AUDIO_BRIEF_SYSTEM, prompt=prompt, thinking_budget=512, temperature=0.5)
+        segments: list[dict[str, Any]] = []
+        used: set[str] = set()
+        for seg in out.segments:
+            if seg.kind == "quote":
+                q = by_id.get(str(seg.quote_id))
+                if q and str(q["id"]) not in used:
+                    used.add(str(q["id"]))
+                    segments.append(brief_quote_segment(q))
+            elif seg.text.strip():
+                segments.append({"kind": "narration", "text": seg.text.strip()})
+        if not used:
+            raise HTTPException(502, "The script didn't feature any of the verified quotes; try again")
+        est = round(
+            sum(_words(sg["text"]) / 2.6 for sg in segments if sg["kind"] == "narration")
+            + sum(
+                (sg["clip_end"] - sg["clip_start"]) if sg["play_real_audio"] else _words(sg["text"]) / 2.6
+                for sg in segments
+                if sg["kind"] == "quote"
+            )
+        )
+        step["detail"] = f"{len(used)} verified quotes woven into a ~{est}s script"
+
+    return {
+        "mode": req.mode,
+        "title": out.title.strip() or "Voices of the Berkshires",
+        "generated_at": now_iso(),
+        "est_duration_sec": est,
+        "source": "gemini",
+        "segments": segments,
+    }
+
+
+# ==========================================================================
+# POST /api/tts  (optional narration voice)
+# ==========================================================================
+
+class TTSRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+
+@app.post("/api/tts")
+async def tts(req: TTSRequest) -> Response:
+    """Narration audio from ElevenLabs or OpenAI. Without a key the browser's voice is used."""
+    if TTS_PROVIDER is None:
+        raise HTTPException(503, "No TTS key: set ELEVENLABS_API_KEY or OPENAI_API_KEY in backend/.env")
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            if TTS_PROVIDER == "elevenlabs":
+                resp = await client.post(
+                    f"https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}",
+                    params={"output_format": "mp3_44100_128"},
+                    headers={"xi-api-key": ELEVENLABS_API_KEY, "Accept": "audio/mpeg"},
+                    json={"text": req.text, "model_id": "eleven_multilingual_v2"},
+                )
+            else:
+                body: dict[str, Any] = {
+                    "model": OPENAI_TTS_MODEL,
+                    "voice": OPENAI_TTS_VOICE,
+                    "input": req.text,
+                    "response_format": "mp3",
+                }
+                if OPENAI_TTS_MODEL.startswith("gpt-4o"):
+                    body["instructions"] = "Warm, unhurried public-radio news host."
+                resp = await client.post(
+                    "https://api.openai.com/v1/audio/speech",
+                    headers={"Authorization": f"Bearer {OPENAI_API_KEY}"},
+                    json=body,
+                )
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"Could not reach {TTS_PROVIDER}") from exc
+    if resp.status_code >= 300:
+        log.error("%s TTS failed (%s): %s", TTS_PROVIDER, resp.status_code, resp.text[:300])
+        raise HTTPException(502, f"{TTS_PROVIDER} TTS failed ({resp.status_code})")
+    return Response(content=resp.content, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+

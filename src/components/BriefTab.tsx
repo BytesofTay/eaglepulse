@@ -1,40 +1,135 @@
 "use client";
 
+import { useState, type ReactNode } from "react";
 import {
   ArrowRight,
   BarChart3,
+  Check,
   CircleAlert,
+  ClipboardCopy,
+  Download,
   Lightbulb,
   MapPin,
   Megaphone,
   Newspaper,
   PenLine,
   Quote,
+  ShieldCheck,
   Sparkles,
 } from "lucide-react";
 import type {
+  AudioBrief,
   EditorialReport,
   GrowthReport,
   Mode,
   QuoteClip,
   SynthesisReport,
+  TranscriptRecord,
 } from "@/lib/api";
+import { matchTown } from "@/lib/berkshire";
+import { briefFilename, briefHtml, briefMarkdown } from "@/lib/briefExport";
+import { consentSnippet } from "@/lib/consent";
 import { ClipButton } from "./AudioPlayers";
+import { AudioBriefing } from "./AudioBriefing";
+import { CoverageMap, useCoverage } from "./CoverageMap";
 import { AmberBadge, Button, Card, ConsentBadge, EmptyState, Kicker, SectionHeading } from "./ui";
+
+/** Research question for a follow-up wave aimed at a town the first wave missed. */
+function wave2Question(report: SynthesisReport, town: string): string {
+  if (report.mode === "editorial") {
+    const themes = report.themes.slice(0, 2).map((t) => `“${t.label}”`);
+    return (
+      `Wave 2 · ${town}: What's on the minds of ${town} residents right now? ` +
+      (themes.length
+        ? `Wave 1 (${report.respondent_total} residents elsewhere in the county) centered on ${themes.join(" and ")}. ` +
+          `Find out whether ${town} shares those concerns or is focused on something else.`
+        : "")
+    );
+  }
+  const top = [...report.objections].sort((a, b) => b.respondent_count - a.respondent_count)[0];
+  return (
+    `Wave 2 · ${town}: What would make ${town} readers pay ${report.price_point} for The Berkshire Eagle's digital ` +
+    `subscription, and what holds them back?` +
+    (top ? ` Wave 1's most common hesitation was "${top.label.toLowerCase()}".` : "")
+  );
+}
+
+async function copyRich(html: string, text: string) {
+  if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+    try {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          "text/html": new Blob([html], { type: "text/html" }),
+          "text/plain": new Blob([text], { type: "text/plain" }),
+        }),
+      ]);
+      return;
+    } catch {
+      /* fall through to plain text */
+    }
+  }
+  await navigator.clipboard.writeText(text);
+}
 
 export function BriefTab({
   mode,
   report,
-  transcriptCount,
+  transcripts,
   synthesizing,
   onSynthesize,
+  onLaunchWave2,
+  onActivity,
 }: {
   mode: Mode;
   report: SynthesisReport | null;
-  transcriptCount: number;
+  transcripts: TranscriptRecord[];
   synthesizing: boolean;
   onSynthesize: () => void;
+  onLaunchWave2: (town: string, question: string) => void;
+  onActivity: () => void;
 }) {
+  const transcriptCount = transcripts.length;
+  const reportKey = report ? `${report.mode}:${report.generated_at}` : "";
+  const [audio, setAudio] = useState<{ key: string; brief: AudioBrief } | null>(null);
+  const audioBrief = audio?.key === reportKey ? audio.brief : null;
+  const [town, setTown] = useState<{ key: string; name: string | null }>({ key: "", name: null });
+  const selectedTown = town.key === reportKey ? town.name : null;
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+
+  const copyBrief = async () => {
+    if (!report) return;
+    try {
+      await copyRich(briefHtml(report, audioBrief), briefMarkdown(report, audioBrief));
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+    }
+    setTimeout(() => setCopyState("idle"), 2200);
+  };
+
+  const downloadBrief = () => {
+    if (!report) return;
+    const url = URL.createObjectURL(new Blob([briefMarkdown(report, audioBrief)], { type: "text/markdown" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = briefFilename(report);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const quoteBank = report && (
+    <QuoteBank
+      mode={mode}
+      quotes={report.quotes}
+      transcripts={transcripts}
+      selected={selectedTown}
+      onSelect={(name) => setTown({ key: reportKey, name })}
+      onLaunchWave2={(t) => onLaunchWave2(t, wave2Question(report, t))}
+    />
+  );
+
   return (
     <div className="space-y-8">
       <Card className="flex flex-wrap items-center justify-between gap-4 p-5">
@@ -48,15 +143,43 @@ export function BriefTab({
               : "Fetch transcripts first. The brief is built only from what respondents actually said."}
           </p>
         </div>
-        <Button
-          onClick={onSynthesize}
-          loading={synthesizing}
-          disabled={transcriptCount === 0}
-          icon={<Sparkles className="size-4" />}
-        >
-          {synthesizing ? "Synthesizing…" : "Synthesize Insights from Transcripts"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {report && (
+            <>
+              <Button
+                variant="secondary"
+                onClick={() => void copyBrief()}
+                icon={copyState === "copied" ? <Check className="size-4 text-accent" /> : <ClipboardCopy className="size-4" />}
+                title="Copies formatted text for Slack, Google Docs or your CMS (Markdown as plain text)"
+              >
+                {copyState === "copied" ? "Copied" : copyState === "failed" ? "Copy blocked" : "Copy for Slack/CMS"}
+              </Button>
+              <Button variant="secondary" onClick={downloadBrief} icon={<Download className="size-4" />}>
+                Download .md Brief
+              </Button>
+            </>
+          )}
+          <Button
+            onClick={onSynthesize}
+            loading={synthesizing}
+            disabled={transcriptCount === 0}
+            icon={<Sparkles className="size-4" />}
+          >
+            {synthesizing ? "Synthesizing…" : report ? "Re-synthesize" : "Synthesize Insights from Transcripts"}
+          </Button>
+        </div>
       </Card>
+
+      {report && (
+        <AudioBriefing
+          key={reportKey}
+          mode={mode}
+          report={report}
+          brief={audioBrief}
+          onBrief={(b) => setAudio({ key: reportKey, brief: b })}
+          onActivity={onActivity}
+        />
+      )}
 
       {!report ? (
         <EmptyState
@@ -69,9 +192,9 @@ export function BriefTab({
           }
         />
       ) : report.mode === "editorial" ? (
-        <EditorialBrief report={report} />
+        <EditorialBrief report={report} quoteBank={quoteBank} />
       ) : (
-        <GrowthBrief report={report} />
+        <GrowthBrief report={report} quoteBank={quoteBank} />
       )}
     </div>
   );
@@ -81,7 +204,7 @@ export function BriefTab({
 /* Editorial                                                           */
 /* ------------------------------------------------------------------ */
 
-function EditorialBrief({ report }: { report: EditorialReport }) {
+function EditorialBrief({ report, quoteBank }: { report: EditorialReport; quoteBank: ReactNode }) {
   const date = new Date(report.generated_at).toLocaleDateString("en-US", {
     weekday: "long",
     month: "long",
@@ -145,7 +268,7 @@ function EditorialBrief({ report }: { report: EditorialReport }) {
           title="Verified Quote Bank"
           aside={<p className="text-xs text-muted">Attribution follows each caller&apos;s consent answer.</p>}
         />
-        <QuoteGrid quotes={report.quotes} />
+        {quoteBank}
       </section>
 
       {/* 3. Pitches */}
@@ -191,7 +314,7 @@ function EditorialBrief({ report }: { report: EditorialReport }) {
 /* Growth                                                              */
 /* ------------------------------------------------------------------ */
 
-function GrowthBrief({ report }: { report: GrowthReport }) {
+function GrowthBrief({ report, quoteBank }: { report: GrowthReport; quoteBank: ReactNode }) {
   const maxObj = Math.max(...report.objections.map((o) => o.respondent_count), 1);
 
   return (
@@ -259,7 +382,7 @@ function GrowthBrief({ report }: { report: GrowthReport }) {
 
       <section>
         <SectionHeading kicker="Audio-backed" title="Reader Objection Cards" />
-        <QuoteGrid quotes={report.quotes} />
+        {quoteBank}
       </section>
 
       <section>
@@ -308,9 +431,71 @@ function GrowthBrief({ report }: { report: GrowthReport }) {
 
 /* ------------------------------------------------------------------ */
 
-function QuoteGrid({ quotes }: { quotes: QuoteClip[] }) {
+function QuoteBank({
+  mode,
+  quotes,
+  transcripts,
+  selected,
+  onSelect,
+  onLaunchWave2,
+}: {
+  mode: Mode;
+  quotes: QuoteClip[];
+  transcripts: TranscriptRecord[];
+  selected: string | null;
+  onSelect: (town: string | null) => void;
+  onLaunchWave2: (town: string) => void;
+}) {
+  const coverage = useCoverage(transcripts, quotes);
+  const shown = selected ? quotes.filter((q) => matchTown(q.town)?.name === selected) : quotes;
+  const covered = !!selected && coverage.byTown.has(selected);
+
   return (
-    <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+    <div className="grid gap-6 lg:grid-cols-[300px_minmax(0,1fr)]">
+      <div className="lg:sticky lg:top-4 lg:self-start">
+        <CoverageMap
+          mode={mode}
+          coverage={coverage}
+          selected={selected}
+          onSelect={onSelect}
+          quoteCount={shown.length}
+          onLaunchWave2={onLaunchWave2}
+        />
+      </div>
+      <div className="min-w-0">
+        {selected && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md bg-accent-soft/60 px-3.5 py-2 text-sm">
+            <span className="flex items-center gap-1.5">
+              <MapPin className="size-3.5 text-accent" />
+              Showing {shown.length} of {quotes.length} quotes from <strong>{selected}</strong>
+            </span>
+            <button type="button" onClick={() => onSelect(null)} className="text-xs font-medium text-accent hover:underline">
+              Show all towns
+            </button>
+          </div>
+        )}
+        {shown.length ? (
+          <QuoteGrid quotes={shown} transcripts={transcripts} />
+        ) : (
+          <EmptyState
+            icon={<MapPin className="size-7" />}
+            title={covered ? `No quotes from ${selected} made this brief` : `Nobody from ${selected} has been interviewed yet`}
+            body={
+              covered
+                ? "Their full interviews are in the Live Transcript Feed."
+                : "Use “Launch Wave 2 Follow-Up” on the map to draft a targeted interview for this town."
+            }
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function QuoteGrid({ quotes, transcripts }: { quotes: QuoteClip[]; transcripts: TranscriptRecord[] }) {
+  const byId = new Map(transcripts.map((t) => [t.id, t]));
+  return (
+    <div className="grid gap-5 sm:grid-cols-2">
       {quotes.map((q) => (
         <Card key={q.id} className="flex flex-col p-5">
           <div className="flex items-center justify-between gap-2">
@@ -327,11 +512,32 @@ function QuoteGrid({ quotes }: { quotes: QuoteClip[] }) {
             <span className="font-semibold">— {q.speaker_label}</span>
             {q.consent === "verified" && <span className="text-muted">, {q.town.replace(", MA", "")}</span>}
           </p>
+          <ConsentEvidence quote={q} text={q.consent_evidence ?? consentSnippet(byId.get(q.transcript_id))} />
           <div className="mt-3">
             <ClipButton clip={q} />
           </div>
         </Card>
       ))}
     </div>
+  );
+}
+
+/** The resident's own "yes" to being quoted by name, so editors can see the permission. */
+function ConsentEvidence({ quote, text }: { quote: QuoteClip; text: string | null }) {
+  if (quote.consent !== "verified") return null;
+  return (
+    <p
+      className="mt-2 flex gap-1.5 rounded bg-emerald-50/70 px-2 py-1.5 text-xs leading-snug text-emerald-950 ring-1 ring-inset ring-emerald-200/70"
+      title="What the resident said when asked if the Eagle could quote them by first name and town"
+    >
+      <ShieldCheck className="mt-px size-3.5 shrink-0 text-emerald-700" aria-hidden />
+      {text ? (
+        <span>
+          <span className="font-semibold">Said yes on the call:</span> <span className="italic">“{text}”</span>
+        </span>
+      ) : (
+        <span>Consent verified on the call; the exact words aren&apos;t on file.</span>
+      )}
+    </p>
   );
 }

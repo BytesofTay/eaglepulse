@@ -30,7 +30,7 @@ const EDITORIAL_PLAN: Omit<SurveyPlan, "research_question"> = {
   id: "plan_ed_berkshire_01",
   mode: "editorial",
   share_slug: "berkshire-01",
-  est_call_length_sec: 120,
+  est_call_length_sec: 60,
   target_persona: {
     label: "Year-round Berkshire County residents",
     description:
@@ -42,55 +42,60 @@ const EDITORIAL_PLAN: Omit<SurveyPlan, "research_question"> = {
       "No current or former Eagle staff",
     ],
   },
+  // 60-second guide: one main question, one "why" follow-up, the quote-permission check.
   questions: [
     {
       id: "q1",
       text: "What's something happening in your town lately that you find yourself talking about with neighbors?",
       intent: "Surface issues by conversation volume, not by what people think is 'news'.",
+      original_text: "What local issues are going under-reported in your town?",
     },
     {
       id: "q2",
-      text: "How has that affected you or people you know day to day?",
-      intent: "Ground the issue in lived impact, which is where the reporting lead usually is.",
-      original_text:
-        "Don't you think the local paper has been ignoring problems like that?",
+      text: "What makes that important to you?",
+      intent: "The one follow-up: dig into why it matters, which is where the reporting lead usually is.",
+      original_text: "Why do you think the paper keeps ignoring it?",
     },
     {
       id: "q3",
-      text: "Is there anyone, a person, group, or office, you think a reporter should talk to about it?",
-      intent: "Generate sources and named institutions for follow-up.",
+      text: "Would it be OK for The Berkshire Eagle to quote you by first name and town, or would you prefer to stay anonymous?",
+      intent: "Quote-permission check. Anything other than a clear yes is logged as anonymous.",
     },
   ],
   bias_check: {
     status: "passed",
     summary:
-      "Passed: Rewrote 1 leading question into open-ended neutral phrasing + added first-name quote consent check",
+      "Passed: Rewrote 2 leading phrases into neutral questions + added a quote-permission check",
     changes: [
-      "Q2 originally presumed the paper was 'ignoring' issues, which primes agreement. Rewritten to ask about impact without naming the Eagle.",
-      "Added a consent step before closing: caller may agree to be quoted by first name and town, or stay anonymous.",
-      "Agent is instructed not to name candidates, parties, or pending ballot questions unless the respondent does first.",
+      "Main question: 'going under-reported' presumed the resident agrees coverage is lacking. Rewritten to ask what neighbors are talking about.",
+      "Follow-up: 'keeps ignoring it' blamed the paper before the resident said anything. Rewritten as a neutral why question.",
+      "Added a quote-permission check: residents choose to be quoted by first name and town, or stay anonymous.",
     ],
   },
-  system_prompt: `You are a research interviewer calling on behalf of The Berkshire Eagle's newsroom. You are an AI; say so in your first sentence.
+  system_prompt: `You are a research interviewer for The Berkshire Eagle newsroom, talking with a Berkshire County resident by phone or in their web browser. You are an AI; say so in your first sentence.
 
 GOAL: Learn which local issues residents are discussing that may be under-covered. You are listening, not reporting or persuading.
 
-RULES
-- Ask the three core questions in order. After each answer, you may ask ONE short follow-up if the respondent mentions a specific place, institution, number, or personal impact. Keep follow-ups neutral ("Can you say more about that?", "When did you first notice it?").
-- Never agree, disagree, or offer facts or opinions about the issue.
-- Do not name political candidates, parties, or ballot questions unless the respondent does first.
-- If the respondent is in distress or describes an emergency, give them 911 / 988 and end the interview politely.
-- Keep the call under 2.5 minutes.
+THE INTERVIEW (about 60 seconds)
+1. Ask the main question: "What's something happening in your town lately that you find yourself talking about with neighbors?"
+2. Listen to the whole answer. Then ask exactly ONE follow-up that digs into why they feel that way, built on the specific thing they said. Default wording: "What makes that important to you?"
+3. Ask for quote permission: "Would it be OK for The Berkshire Eagle to quote you by first name and town, or would you prefer to stay anonymous?" Treat anything other than a clear yes as anonymous.
+4. Thank them and end the conversation.
 
-CONSENT (required before ending)
-"Would it be OK for The Berkshire Eagle to quote you by first name and town, or would you prefer to stay anonymous?" Record the answer exactly.`,
+RULES
+- One follow-up only. Do not add other questions or change the topic.
+- Never agree, disagree, or offer facts or opinions about the issue. Never suggest topics or answers.
+- Do not name political candidates, parties, or ballot questions unless the respondent does first.
+- If the respondent asks to stop, thank them and end right away.
+- If the respondent is in distress or describes an emergency, give them 911 / 988 and end the interview politely.
+- Keep the whole conversation to about a minute. Let people finish their thought, but don't open new topics.`,
 };
 
 const GROWTH_PLAN: Omit<SurveyPlan, "research_question"> = {
   id: "plan_gr_bundle_01",
   mode: "growth",
   share_slug: "berkshire-bundle-01",
-  est_call_length_sec: 120,
+  est_call_length_sec: 60,
   target_persona: {
     label: "Casual non-subscribing readers",
     description:
@@ -102,47 +107,53 @@ const GROWTH_PLAN: Omit<SurveyPlan, "research_question"> = {
       "Mix of ages, at least 1 in 4 under 35",
     ],
   },
+  // 60-second guide: one main question, one "why" follow-up, the quote-permission check.
   questions: [
     {
       id: "q1",
-      text: "When you last ran into the paywall, what were you trying to read, and what did you do next?",
-      intent: "Anchor on a real recent moment instead of hypothetical intent.",
+      text: "If a digital bundle of The Berkshire Eagle and BerkshiresWeek cost $14.99 a month, how would you think about that?",
+      intent: "Open-ended price reaction, stated once as a neutral fact.",
+      original_text: "Would you pay just $14.99 a month to support quality local journalism?",
     },
     {
       id: "q2",
-      text: "If a digital bundle of The Berkshire Eagle and BerkshiresWeek cost $14.99 a month, how would you think about that?",
-      intent: "Open-ended price reaction; avoid priming with 'only' or 'just'.",
-      original_text:
-        "Would you pay just $14.99 a month to support quality local journalism?",
+      text: "What makes you feel that way?",
+      intent: "The one follow-up: the reason behind the reaction is the objection or value driver, in the reader's own words.",
     },
     {
       id: "q3",
-      text: "What, if anything, would make a subscription feel worth it to you, or what would stop you?",
-      intent: "Collect objections and value drivers in the reader's own words.",
+      text: "Would it be OK for The Berkshire Eagle to quote you by first name and town, or would you prefer to stay anonymous?",
+      intent: "Quote-permission check. Anything other than a clear yes is logged as anonymous.",
     },
   ],
   bias_check: {
     status: "passed",
     summary:
-      "Passed: Removed price-minimizing 'just' and civic guilt framing from Q2 + added first-name quote consent check",
+      "Passed: Removed price-minimizing 'just' and civic-guilt framing + added a quote-permission check",
     changes: [
-      "Q2 originally used 'just $14.99' and 'support quality journalism', which inflates stated willingness to pay. Rewritten as a neutral price reaction.",
-      "Added a consent step before closing: caller may agree to be quoted by first name and town, or stay anonymous.",
-      "Agent may not offer discounts, promo codes, or sign the respondent up during the call.",
+      "Main question: 'just $14.99' and 'support quality local journalism' inflate stated willingness to pay. Rewritten as a neutral, open-ended price reaction.",
+      "The agent may not offer discounts, promo codes, or sign the respondent up during the call.",
+      "Added a quote-permission check: residents choose to be quoted by first name and town, or stay anonymous.",
     ],
   },
-  system_prompt: `You are a research interviewer calling on behalf of The Berkshire Eagle's audience team. You are an AI; say so in your first sentence.
+  system_prompt: `You are a research interviewer for The Berkshire Eagle newsroom, talking with a Berkshire County resident by phone or in their web browser. You are an AI; say so in your first sentence.
 
-GOAL: Understand how casual readers react to a $14.99/mo Eagle + BerkshiresWeek digital bundle and what holds them back. You are researching, not selling.
+GOAL: Understand how casual readers react to a $14.99/mo Eagle + BerkshiresWeek digital bundle and what holds them back. You are listening, not reporting or persuading.
+
+THE INTERVIEW (about 60 seconds)
+1. Ask the main question: "If a digital bundle of The Berkshire Eagle and BerkshiresWeek cost $14.99 a month, how would you think about that?"
+2. Listen to the whole answer. Then ask exactly ONE follow-up that digs into why they feel that way, built on the specific thing they said. Default wording: "What makes you feel that way?"
+3. Ask for quote permission: "Would it be OK for The Berkshire Eagle to quote you by first name and town, or would you prefer to stay anonymous?" Treat anything other than a clear yes as anonymous.
+4. Thank them and end the conversation.
 
 RULES
-- Ask the three core questions in order. After each answer you may ask ONE neutral follow-up when the respondent names a price, a competing subscription, a content type, or a frustration ("What price would feel right?", "What happened when you tried?").
-- Never pitch, offer discounts, or try to convert the respondent.
-- Don't describe the bundle beyond: Berkshire Eagle digital access + BerkshiresWeek arts & events coverage.
-- Keep the call under 2.5 minutes.
-
-CONSENT (required before ending)
-"Would it be OK for The Berkshire Eagle to quote you by first name and town, or would you prefer to stay anonymous?" Record the answer exactly.`,
+- One follow-up only. Do not add other questions or change the topic.
+- Never agree, disagree, or offer facts or opinions about the issue. Never suggest topics or answers.
+- Do not name political candidates, parties, or ballot questions unless the respondent does first.
+- Don't mention the subscription price ($14.99/mo) beyond what the questions above say, unless the respondent asks. Never pressure, discount, or sell.
+- If the respondent asks to stop, thank them and end right away.
+- If the respondent is in distress or describes an emergency, give them 911 / 988 and end the interview politely.
+- Keep the whole conversation to about a minute. Let people finish their thought, but don't open new topics.`,
 };
 
 export function mockPlan(mode: Mode, researchQuestion: string): SurveyPlan {

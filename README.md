@@ -1,32 +1,172 @@
 # EaglePulse
 
-Autonomous Voice AI community-listening and market-research desk for *The Berkshire Eagle*.
-Next.js 15 (App Router) · TypeScript · Tailwind CSS v4 · lucide-react.
+**An AI voice research desk for *The Berkshire Eagle*.** A lean newsroom covers all 32
+cities and towns in Berkshire County. EaglePulse lets it hear from residents at scale:
+60-second AI voice interviews by phone **or** a browser link, verified quotes with the
+audio behind them, and a brief the desk can use the same morning.
 
-```bash
-npm install
-npm run dev        # http://localhost:3000
+- **Editorial mode:** community pulse, a Verified Quote Bank with play buttons, and
+  three untapped story pitches.
+- **Subscription Growth mode:** willingness to pay, pricing objections, and paywall and
+  newsletter copy rewritten in readers' own words.
+
+Next.js 15 · TypeScript · Tailwind v4 · FastAPI · Gemini 2.5 Flash · Vapi.
+
+## The 60-second interview
+
+1. **AI disclosure**, then **one main question**.
+2. **One follow-up** that asks *why* the resident feels that way (adapted to what they said).
+3. **A quote-permission check:** "Would it be OK for The Berkshire Eagle to quote you by
+   first name and town, or would you prefer to stay anonymous?"
+
+Every interview script tells residents they're talking to an AI, and gives 911 / 988
+if someone is in danger or crisis.
+
+## Multi-agent architecture
+
+Five agents, each a separate model call or service step. Every step is timed and
+logged, and the **Agent Pipeline Trace** drawer (Tabs 1 and 3) shows the live hand-offs
+from `GET /api/trace`.
+
+```
+ Editor's research question
+          │
+          ▼
+ ┌──────────────────┐   draft    ┌───────────────────────┐  final guide  ┌──────────────────────┐
+ │ Survey Architect │ ─────────▶ │ Ethics & Bias Auditor │ ────────────▶ │ Voice Field Reporter │
+ │ Gemini 2.5 Flash │            │ Gemini 2.5 Flash      │  + consent Q  │ Vapi: phone + browser│
+ └──────────────────┘            └───────────────────────┘               └──────────┬───────────┘
+                                                                     end-of-call    │
+                                                                     report         ▼
+ ┌──────────────────────┐   tagged transcripts    ┌───────────────────┐
+ │ Newsroom Synthesizer │ ◀────────────────────── │ Consent Extractor │
+ │ Gemini 2.5 Flash     │                         │ Gemini, temp 0    │
+ └──────────────────────┘                         └───────────────────┘
+   brief · quote bank · pitches / pricing · 60s audio briefing
 ```
 
-**Demo shortcuts:** click **Load Demo Data** in the header, or open
-`/?demo=1&mode=growth&tab=brief` (`mode`: editorial|growth, `tab`: design|transcripts|brief).
+| Agent | What it does | Where |
+| --- | --- | --- |
+| **Survey Architect** | Turns the editor's question into a persona, one main question and one "why" follow-up. | `POST /api/design` (`ARCHITECT_SYSTEM`, `DraftOut`) |
+| **Ethics & Bias Auditor** | A second, independent Gemini call. Rewrites leading, loaded, double-barreled or presumptive wording, records each change, and the quote-permission check is appended. | `POST /api/design` (`AUDITOR_SYSTEM`, `AuditOut`) |
+| **Voice Field Reporter** | Runs the interview through Vapi: outbound phone calls, or the browser page at `/interview/<slug>` (`@vapi-ai/web`). Receives Vapi's end-of-call report. | `POST /api/outreach/call`, `/api/interview/*`, `POST /api/webhook/vapi` |
+| **Consent Extractor** | Tags town, sentiment and quote consent. A quote is "verified" only if the resident stated their first name **and** the transcript holds their yes; otherwise it is anonymous. | webhook → `extract_call_info` |
+| **Newsroom Synthesizer** | Writes the editorial or growth brief and the 60-second audio briefing script. Every quote is checked word for word against a resident turn; invented, paraphrased or agent quotes are dropped. | `POST /api/synthesize`, `POST /api/audio-brief` |
 
-## Backend contract
+## What's in the dashboard
 
-Set `NEXT_PUBLIC_API_URL` (default `http://localhost:8000`). See `.env.example`.
-All calls live in `src/lib/api.ts`; each one falls back to Berkshire County mock data
-(`src/lib/mockData.ts`) when the backend is unreachable (2.5s timeout) and the footer
-shows **Demo Mode (Mock Backend)**.
+**Tab 1 · Design & Launch.** Generate the 60-second guide and see every bias rewrite.
+Edit the voice script, dial a list of opted-in numbers, or share the browser interview
+link and QR code.
 
-| Method | Path | Body | Returns |
-| --- | --- | --- | --- |
-| GET | `/api/health` | – | any 2xx |
-| POST | `/api/design` | `{ research_question, mode }` | `SurveyPlan` |
-| POST | `/api/outreach/call` | `{ phone_numbers, plan_id, mode, system_prompt }` | `OutreachResponse` |
-| GET | `/api/transcripts?mode=` | – | `TranscriptRecord[]` |
-| POST | `/api/synthesize` | `{ mode, transcript_ids }` | `SynthesisReport` (`EditorialReport \| GrowthReport`, keyed by `mode`) |
+**`/interview/<slug>` · Browser interview.** A newspaper-branded voice studio with a live
+waveform, a 60-second timer and live captions, in **English or Spanish** (toggle on the
+page, or `?lang=es` on the link; Tab 1 can share the Spanish link and QR code). `/interview`
+alone uses the latest plan. Without Vapi keys it runs a clearly labelled **Demo Simulation**.
+Spanish calls keep the same script and consent rules, switch Vapi's transcriber to Deepgram
+`nova-3` multilingual, and are tagged `language: es` so the Synthesizer quotes them in
+Spanish, untranslated. The assistant's voice must speak Spanish (for example an ElevenLabs
+multilingual voice).
 
-Audio: when `recording_url` is set, transcripts use a native `<audio controls>` player
-(click a turn timestamp to seek) and quote cards play exactly `[clip_start, clip_end]`.
-Without a recording, the UI shows a labelled preview timeline and reads quotes with
-browser speech synthesis ("Synth preview").
+**Tab 2 · Live Transcript Feed.** Each interview with recording, town, sentiment, consent
+and the agent's adaptive follow-ups flagged. While the tab is open it refreshes from the
+backend every 5 seconds and marks new interviews (demo data is never auto-refreshed).
+
+**Tab 3 · Brief.**
+- **Play 60s Newsroom Audio Briefing:** a "Voices of the Berkshires" script from
+  the Synthesizer, narrated by an ElevenLabs or OpenAI voice if a key is set, otherwise
+  the browser's voice. It highlights each line as it plays. Residents who agreed to be
+  named are heard **in their own voice** from their recording. Anonymous quotes are read
+  by the host, because a voice can identify someone.
+- **Verified Quote Bank:** every named quote shows the resident's own "yes" from the
+  quote-permission question, so editors can see the permission before publishing.
+- **Berkshire County coverage map:** all 32 towns, sized by interviews and colored by
+  sentiment. Click a town to filter the quote bank. Click a town nobody has been heard
+  from to **Launch a Wave 2 Follow-Up**, which pre-fills a targeted research question in
+  Tab 1.
+- **Copy for Slack/CMS** (formatted HTML, Markdown as plain text) and **Download .md
+  Brief**, with consent-respecting attribution and a "not a scientific poll" sample note.
+
+## Quick start
+
+```bash
+# Frontend
+npm install
+npm run dev                      # http://localhost:3000
+
+# Backend (separate terminal)
+cd backend
+python3 -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env             # then paste your real keys into backend/.env
+uvicorn main:app --reload --port 8000
+```
+
+**Force Demo Data** (footer switch) makes every request use the built-in demo data, even
+when the backend is up, so a live failure can't break a presentation. No real calls are
+placed while it's on, and `/interview` runs its simulation on that browser.
+
+Without any keys everything still runs. Gemini and Vapi routes return 503, and the
+dashboard falls back to Berkshire County demo data, labelled **Demo Mode**. Open
+`/?demo=1&mode=growth&tab=brief` (`mode`: editorial|growth, `tab`: design|transcripts|brief)
+or click **Load Demo Data** for an instant walkthrough.
+
+### Keys (`backend/.env`)
+
+| Key | Needed for |
+| --- | --- |
+| `GEMINI_API_KEY` | All five agents' model calls |
+| `VAPI_API_KEY`, `VAPI_ASSISTANT_ID` | Interviews. The private key never leaves the server. |
+| `VAPI_PHONE_NUMBER_ID` | Outbound phone calls |
+| `VAPI_PUBLIC_KEY` | Browser interviews (public by design) |
+| `PUBLIC_BASE_URL`, `VAPI_WEBHOOK_SECRET` | Receiving end-of-call reports (e.g. an ngrok tunnel to :8000) |
+| `ELEVENLABS_API_KEY` or `OPENAI_API_KEY` | Optional narration voice for the audio briefing |
+
+**Vapi assistant setup.** Make the assistant's system prompt exactly
+`{{eaglepulse_system_prompt}}`; each campaign injects its generated script there. If you
+set `VAPI_WEBHOOK_SECRET`, browser calls can't carry it, so also set the assistant's Server
+URL in the Vapi dashboard to `$PUBLIC_BASE_URL/api/webhook/vapi?token=<secret>`.
+
+**Frontend env (optional, `.env.local`).** `NEXT_PUBLIC_API_URL` (default
+`http://localhost:8000`). `NEXT_PUBLIC_INTERVIEW_BASE_URL` is the public URL for
+shareable interview links. `NEXT_PUBLIC_VAPI_PUBLIC_KEY` / `NEXT_PUBLIC_VAPI_ASSISTANT_ID`
+are a frontend-only fallback for the browser interview.
+
+> **Before calling real people:** calls cost money per minute. Under the FCC's 2024 ruling,
+> AI-generated voices count as "artificial" under the TCPA, so only dial numbers that have
+> given prior express consent. The browser link and QR code need no dialing at all.
+> `.env` files and `transcripts.json` are git-ignored; keep them that way.
+
+## API
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/health` | Which services are configured |
+| POST | `/api/design` | Survey Architect → Ethics & Bias Auditor → `SurveyPlan` |
+| POST | `/api/outreach/call` | Dial up to 25 numbers via Vapi |
+| GET | `/api/interview/{slug}?lang=en\|es` | Config for the browser interview page (public key only) |
+| POST | `/api/interview/{slug}/calls` | Browser page registers its Vapi call id |
+| POST | `/api/webhook/vapi` | End-of-call report → Consent Extractor → saved transcript |
+| GET / POST | `/api/transcripts` | Saved interviews (then seed demo calls) / manual ingest |
+| GET | `/api/recordings/{id}` | Streams a recording to the browser |
+| POST | `/api/synthesize` | Newsroom Synthesizer → `EditorialReport` or `GrowthReport` |
+| POST | `/api/audio-brief` | Newsroom Synthesizer → 60-second briefing script |
+| POST | `/api/tts` | Narration audio (ElevenLabs or OpenAI); 503 without a key |
+| GET | `/api/trace?mode=&limit=` | Timed agent steps, newest first |
+
+All frontend calls live in `src/lib/api.ts`. Each one falls back to mock data in
+`src/lib/mockData.ts` when the backend is unreachable, and reports its `source` so the
+UI never passes demo data off as live.
+
+## Layout
+
+```
+src/app/page.tsx              three-tab dashboard
+src/app/interview/            browser voice interview (/interview, /interview/[slug])
+src/components/               DesignTab, TranscriptTab, BriefTab, AgentTrace,
+                              CoverageMap, AudioBriefing, InterviewRoom, Waveform
+src/lib/                      api client, mock data, Berkshire towns, exports, demo trace
+backend/main.py               FastAPI app and all five agents
+backend/seed_data.json        demo interviews (never modified)
+backend/transcripts.json      real interviews, plans and the agent trace (git-ignored)
+```
