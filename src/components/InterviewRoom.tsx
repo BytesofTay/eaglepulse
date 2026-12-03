@@ -71,14 +71,22 @@ const CONSENT_Q: Record<Language, string> = {
   es: "¿Está bien que The Berkshire Eagle publique sus palabras con su nombre de pila y su pueblo, o prefiere quedar en el anonimato?",
 };
 
-/** The last question and the goodbye; mirrors NAME_TOWN_QUESTION etc. in backend/main.py. */
-const NAME_TOWN_Q: Record<Language, string> = {
-  en: "Before you go, what's your first name, and what town do you live in?",
-  es: "Antes de terminar, ¿cuál es su nombre de pila y en qué pueblo vive?",
+/** The steps after the quote question; mirrors CONSENT_CONFIRM, NAME_QUESTION etc. in backend/main.py. */
+const CONSENT_CONFIRM_Q: Record<Language, string> = {
+  en: "Just to confirm, is that a yes to quoting you by first name and town?",
+  es: "Solo para confirmar, ¿eso es un sí a publicar sus palabras con su nombre de pila y su pueblo?",
 };
-const TOWN_ONLY_Q: Record<Language, string> = {
+const NAME_Q: Record<Language, string> = {
+  en: "Before you go, what's your first name?",
+  es: "Antes de terminar, ¿cuál es su nombre de pila?",
+};
+const TOWN_Q: Record<Language, string> = {
   en: "And what town do you live in?",
   es: "¿Y en qué pueblo vive?",
+};
+const TOWN_REPEAT_Q: Record<Language, string> = {
+  en: "Sorry, what town was that?",
+  es: "Perdón, ¿en qué pueblo dijo?",
 };
 const CLOSING: Record<Language, string> = {
   en: "Thank you for talking with The Berkshire Eagle. Goodbye.",
@@ -108,8 +116,8 @@ const SPANISH_DIRECTIVE = `
 LANGUAGE
 - This interview is in Spanish. Speak Spanish for the whole conversation and address the resident as "usted".
 - Translate the questions above naturally, keeping their meaning and neutrality exactly.
-- Ask for quote permission in Spanish: "${CONSENT_Q.es}"
-- Ask for name and town in Spanish: "${NAME_TOWN_Q.es}" (if they chose to stay anonymous, only: "${TOWN_ONLY_Q.es}")
+- Ask for quote permission in Spanish: "${CONSENT_Q.es}" To confirm an unclear answer: "${CONSENT_CONFIRM_Q.es}"
+- Ask for name and town in Spanish, one at a time: "${NAME_Q.es}" (only if they agreed to be quoted), then "${TOWN_Q.es}" (if the answer is cut off: "${TOWN_REPEAT_Q.es}")
 - End by saying exactly: "${CLOSING.es}" Say "adiós" only in this closing line: saying it hangs up the call.
 - If the resident would rather speak English, switch to English.
 - In a crisis, give 988 (press 2 for Spanish); in an emergency, 911.`;
@@ -236,7 +244,7 @@ const COPY = {
   },
 } satisfies Record<Language, unknown>;
 
-/** Fictional demo conversations in the 60-second shape: question, why, consent, name and town, goodbye. */
+/** Fictional demo conversations in the 60-second shape: question, why, consent, name, town, goodbye. */
 const SIMULATION: Record<Language, Record<Mode, Line[]>> = {
   en: {
     editorial: [
@@ -248,8 +256,10 @@ const SIMULATION: Record<Language, Record<Mode, Line[]>> = {
       { role: "you", text: "The school bus detours around it now, so my daughter is on the bus forty minutes each way." },
       { role: "agent", text: CONSENT_Q.en },
       { role: "you", text: "Yes, that's fine." },
-      { role: "agent", text: NAME_TOWN_Q.en },
-      { role: "you", text: "Dana, from Cheshire." },
+      { role: "agent", text: NAME_Q.en },
+      { role: "you", text: "Dana." },
+      { role: "agent", text: TOWN_Q.en },
+      { role: "you", text: "Cheshire." },
       { role: "agent", text: CLOSING.en },
     ],
     growth: [
@@ -261,7 +271,7 @@ const SIMULATION: Record<Language, Record<Mode, Line[]>> = {
       { role: "you", text: "We're only up here May through October. I'd pay if I could pause it for the winter." },
       { role: "agent", text: CONSENT_Q.en },
       { role: "you", text: "I'd rather stay anonymous." },
-      { role: "agent", text: TOWN_ONLY_Q.en },
+      { role: "agent", text: TOWN_Q.en },
       { role: "you", text: "Lenox." },
       { role: "agent", text: CLOSING.en },
     ],
@@ -275,9 +285,13 @@ const SIMULATION: Record<Language, Record<Mode, Line[]>> = {
       { role: "agent", text: "¿Por qué es importante eso para usted?" },
       { role: "you", text: "Porque no tengo carro, y pagar un taxi tres noches por semana me cuesta casi un día de trabajo al mes." },
       { role: "agent", text: CONSENT_Q.es },
-      { role: "you", text: "Sí, está bien." },
-      { role: "agent", text: NAME_TOWN_Q.es },
-      { role: "you", text: "Rosa, de Pittsfield." },
+      { role: "you", text: "Bueno, supongo." },
+      { role: "agent", text: CONSENT_CONFIRM_Q.es },
+      { role: "you", text: "Sí." },
+      { role: "agent", text: NAME_Q.es },
+      { role: "you", text: "Rosa." },
+      { role: "agent", text: TOWN_Q.es },
+      { role: "you", text: "Pittsfield." },
       { role: "agent", text: CLOSING.es },
     ],
     growth: [
@@ -289,7 +303,7 @@ const SIMULATION: Record<Language, Record<Mode, Line[]>> = {
       { role: "you", text: "Si hubiera algunas noticias en español, para mis papás, sí pagaría." },
       { role: "agent", text: CONSENT_Q.es },
       { role: "you", text: "Mejor anónimo, por favor." },
-      { role: "agent", text: TOWN_ONLY_Q.es },
+      { role: "agent", text: TOWN_Q.es },
       { role: "you", text: "Great Barrington." },
       { role: "agent", text: CLOSING.es },
     ],

@@ -64,9 +64,9 @@ const EDITORIAL_PLAN: Omit<SurveyPlan, "research_question"> = {
     },
     {
       id: "q4",
-      text: "Before you go, what's your first name, and what town do you live in?",
+      text: "Before you go, what's your first name? And what town do you live in?",
       intent:
-        "Name and town for attribution and the coverage map (anonymous residents: town only). Then the interviewer says goodbye and the call hangs up.",
+        "Asked one at a time: first name (only if they agreed to be quoted), then town, asked again once if the answer is cut off. Then the interviewer says goodbye and the call hangs up.",
     },
   ],
   bias_check: {
@@ -86,9 +86,13 @@ GOAL: Learn which local issues residents are discussing that may be under-covere
 THE INTERVIEW (about 60 seconds)
 1. Ask the main question: "What's something happening in your town lately that you find yourself talking about with neighbors?"
 2. Listen to the whole answer. Then ask exactly ONE follow-up that digs into why they feel that way, built on the specific thing they said. Default wording: "What makes that important to you?"
-3. Ask for quote permission: "Would it be OK for The Berkshire Eagle to quote you by first name and town, or would you prefer to stay anonymous?" Treat anything other than a clear yes as anonymous.
-4. Ask for their name and town: "Before you go, what's your first name, and what town do you live in?" If they chose to stay anonymous, ask only: "And what town do you live in?" If they already told you, or would rather not say, skip it; never push.
-5. End the call by saying exactly: "Thank you for talking with The Berkshire Eagle. Goodbye." Say "goodbye" only in this closing line: saying it hangs up the call.
+3. Ask for quote permission: "Would it be OK for The Berkshire Eagle to quote you by first name and town, or would you prefer to stay anonymous?" A plain yes ("yes", "sure", "go ahead") or a plain no settles it. If the answer is anything else, including "it's OK", "I guess" or "either way", ask once: "Just to confirm, is that a yes to quoting you by first name and town?" Treat anything other than a clear yes as anonymous.
+4. Ask for name and town ONE question at a time, and wait for each answer:
+   a. Only if they agreed to be quoted: "Before you go, what's your first name?"
+   b. Then: "And what town do you live in?"
+   c. If the town answer trails off or has no town in it (for example "I live in..."), ask once: "Sorry, what town was that?"
+   If they already told you, or would rather not say, skip that question; never push.
+5. Only after the town question is answered or declined, end the call by saying exactly: "Thank you for talking with The Berkshire Eagle. Goodbye." Say "goodbye" only in this closing line: saying it hangs up the call.
 
 RULES
 - One follow-up only. Do not add other questions or change the topic.
@@ -136,9 +140,9 @@ const GROWTH_PLAN: Omit<SurveyPlan, "research_question"> = {
     },
     {
       id: "q4",
-      text: "Before you go, what's your first name, and what town do you live in?",
+      text: "Before you go, what's your first name? And what town do you live in?",
       intent:
-        "Name and town for attribution and the coverage map (anonymous residents: town only). Then the interviewer says goodbye and the call hangs up.",
+        "Asked one at a time: first name (only if they agreed to be quoted), then town, asked again once if the answer is cut off. Then the interviewer says goodbye and the call hangs up.",
     },
   ],
   bias_check: {
@@ -158,9 +162,13 @@ GOAL: Understand how casual readers react to a $14.99/mo Eagle + BerkshiresWeek 
 THE INTERVIEW (about 60 seconds)
 1. Ask the main question: "If a digital bundle of The Berkshire Eagle and BerkshiresWeek cost $14.99 a month, how would you think about that?"
 2. Listen to the whole answer. Then ask exactly ONE follow-up that digs into why they feel that way, built on the specific thing they said. Default wording: "What makes you feel that way?"
-3. Ask for quote permission: "Would it be OK for The Berkshire Eagle to quote you by first name and town, or would you prefer to stay anonymous?" Treat anything other than a clear yes as anonymous.
-4. Ask for their name and town: "Before you go, what's your first name, and what town do you live in?" If they chose to stay anonymous, ask only: "And what town do you live in?" If they already told you, or would rather not say, skip it; never push.
-5. End the call by saying exactly: "Thank you for talking with The Berkshire Eagle. Goodbye." Say "goodbye" only in this closing line: saying it hangs up the call.
+3. Ask for quote permission: "Would it be OK for The Berkshire Eagle to quote you by first name and town, or would you prefer to stay anonymous?" A plain yes ("yes", "sure", "go ahead") or a plain no settles it. If the answer is anything else, including "it's OK", "I guess" or "either way", ask once: "Just to confirm, is that a yes to quoting you by first name and town?" Treat anything other than a clear yes as anonymous.
+4. Ask for name and town ONE question at a time, and wait for each answer:
+   a. Only if they agreed to be quoted: "Before you go, what's your first name?"
+   b. Then: "And what town do you live in?"
+   c. If the town answer trails off or has no town in it (for example "I live in..."), ask once: "Sorry, what town was that?"
+   If they already told you, or would rather not say, skip that question; never push.
+5. Only after the town question is answered or declined, end the call by saying exactly: "Thank you for talking with The Berkshire Eagle. Goodbye." Say "goodbye" only in this closing line: saying it hangs up the call.
 
 RULES
 - One follow-up only. Do not add other questions or change the topic.

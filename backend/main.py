@@ -511,46 +511,58 @@ CONSENT_QUESTION_ES = (
     "¿Está bien que The Berkshire Eagle publique sus palabras con su nombre de pila y su pueblo, "
     "o prefiere quedar en el anonimato?"
 )
-# Last question, then a fixed goodbye. Anonymous residents are asked only for their town.
-NAME_TOWN_QUESTION = "Before you go, what's your first name, and what town do you live in?"
-TOWN_ONLY_QUESTION = "And what town do you live in?"
+# After the quote-permission question: confirm an unclear answer once, ask first name and town
+# one question at a time (a combined question gets cut off mid-answer), then a fixed goodbye.
+CONSENT_CONFIRM = "Just to confirm, is that a yes to quoting you by first name and town?"
+NAME_QUESTION = "Before you go, what's your first name?"
+TOWN_QUESTION = "And what town do you live in?"
+TOWN_REPEAT = "Sorry, what town was that?"
 CLOSING_LINE = "Thank you for talking with The Berkshire Eagle. Goodbye."
-NAME_TOWN_QUESTION_ES = "Antes de terminar, ¿cuál es su nombre de pila y en qué pueblo vive?"
-TOWN_ONLY_QUESTION_ES = "¿Y en qué pueblo vive?"
+CONSENT_CONFIRM_ES = "Solo para confirmar, ¿eso es un sí a publicar sus palabras con su nombre de pila y su pueblo?"
+NAME_QUESTION_ES = "Antes de terminar, ¿cuál es su nombre de pila?"
+TOWN_QUESTION_ES = "¿Y en qué pueblo vive?"
+TOWN_REPEAT_ES = "Perdón, ¿en qué pueblo dijo?"
 CLOSING_LINE_ES = "Gracias por hablar con The Berkshire Eagle. Adiós."
 # Vapi hangs up as soon as the assistant says one of these (case-insensitive). The script
 # keeps them out of everything but the closing line.
 END_CALL_PHRASES = ["goodbye", "adiós", "adios"]
 
-ENDING_STEPS = f"""4. Ask for their name and town: "{NAME_TOWN_QUESTION}" If they chose to stay anonymous, ask only: "{TOWN_ONLY_QUESTION}" If they already told you, or would rather not say, skip it; never push.
-5. End the call by saying exactly: "{CLOSING_LINE}" Say "goodbye" only in this closing line: saying it hangs up the call."""
+CONSENT_STEP = f"""3. Ask for quote permission: "{CONSENT_QUESTION}" A plain yes ("yes", "sure", "go ahead") or a plain no settles it. If the answer is anything else, including "it's OK", "I guess" or "either way", ask once: "{CONSENT_CONFIRM}" Treat anything other than a clear yes as anonymous."""
 
-# Appended at call time to scripts saved before the name-and-town step existed.
+ENDING_STEPS = f"""4. Ask for name and town ONE question at a time, and wait for each answer:
+   a. Only if they agreed to be quoted: "{NAME_QUESTION}"
+   b. Then: "{TOWN_QUESTION}"
+   c. If the town answer trails off or has no town in it (for example "I live in..."), ask once: "{TOWN_REPEAT}"
+   If they already told you, or would rather not say, skip that question; never push.
+5. Only after the town question is answered or declined, end the call by saying exactly: "{CLOSING_LINE}" Say "goodbye" only in this closing line: saying it hangs up the call."""
+
+# Appended at call time to scripts saved before these steps existed.
 LEGACY_ENDING = f"""
 
-ENDING (replaces any earlier instruction about how to end the conversation)
-After the quote-permission answer:
+ENDING (replaces any earlier instruction about the quote-permission answer and how to end the conversation)
+{CONSENT_STEP}
 {ENDING_STEPS}
 - If the respondent asks to stop, or after giving 911 / 988, go straight to the closing line."""
 
 
 def with_ending(system_prompt: str) -> str:
-    return system_prompt if NAME_TOWN_QUESTION in system_prompt else system_prompt + LEGACY_ENDING
+    return system_prompt if CONSENT_CONFIRM in system_prompt else system_prompt + LEGACY_ENDING
 
 
+NAME_TOWN_TEXT = f"{NAME_QUESTION} {TOWN_QUESTION}"
 NAME_TOWN_STEP = {
     "id": "q4",
-    "text": NAME_TOWN_QUESTION,
+    "text": NAME_TOWN_TEXT,
     "intent": (
-        "Name and town for attribution and the coverage map (anonymous residents: town only). "
-        "Then the interviewer says goodbye and the call hangs up."
+        "Asked one at a time: first name (only if they agreed to be quoted), then town, asked again "
+        "once if the answer is cut off. Then the interviewer says goodbye and the call hangs up."
     ),
 }
 
 
 def guide_with_ending(questions: list[dict[str, Any]]) -> list[str]:
-    texts = [q["text"] for q in questions]
-    return texts if NAME_TOWN_QUESTION in texts else texts + [NAME_TOWN_QUESTION]
+    """The plan's guide, with the current name-and-town step (older plans have none, or an older one)."""
+    return [q["text"] for q in questions if q.get("id") != "q4"] + [NAME_TOWN_TEXT]
 
 
 Lang = Literal["en", "es"]
@@ -571,8 +583,8 @@ SPANISH_DIRECTIVE = f"""
 LANGUAGE
 - This interview is in Spanish. Speak Spanish for the whole conversation and address the resident as "usted".
 - Translate the questions above naturally, keeping their meaning and neutrality exactly.
-- Ask for quote permission in Spanish: "{CONSENT_QUESTION_ES}"
-- Ask for name and town in Spanish: "{NAME_TOWN_QUESTION_ES}" (if they chose to stay anonymous, only: "{TOWN_ONLY_QUESTION_ES}")
+- Ask for quote permission in Spanish: "{CONSENT_QUESTION_ES}" To confirm an unclear answer: "{CONSENT_CONFIRM_ES}"
+- Ask for name and town in Spanish, one at a time: "{NAME_QUESTION_ES}" (only if they agreed to be quoted), then "{TOWN_QUESTION_ES}" (if the answer is cut off: "{TOWN_REPEAT_ES}")
 - End by saying exactly: "{CLOSING_LINE_ES}" Say "adiós" only in this closing line: saying it hangs up the call.
 - If the resident would rather speak English, switch to English.
 - In a crisis, give 988 (press 2 for Spanish); in an emergency, 911."""
@@ -625,7 +637,7 @@ GOAL: {goal.strip()} You are listening, not reporting or persuading.
 THE INTERVIEW (about {est_sec} seconds)
 1. Ask the main question: "{main_q}"
 2. Listen to the whole answer. Then ask exactly ONE follow-up that digs into why they feel that way, built on the specific thing they said. Default wording: "{follow_up}"
-3. Ask for quote permission: "{CONSENT_QUESTION}" Treat anything other than a clear yes as anonymous.
+{CONSENT_STEP}
 {ENDING_STEPS}
 
 RULES
@@ -1097,13 +1109,16 @@ You extract structured facts from an EaglePulse resident interview transcript.
 RULES
 - first_name / last_initial / town: only what the RESIDENT said about themselves. Never guess
   from context, and never use names of other people they mention. Null if not stated.
-- quote_consent is "verified" ONLY if the resident clearly said yes to being quoted by name
-  and town (e.g. "yes", "sure, use my name"). Anything else (no, hesitation, "maybe",
-  "just my town", no answer, call cut off) is "anonymous". consent_evidence: their exact words.
+- quote_consent is "verified" ONLY if the resident agreed to being quoted by name and town,
+  in answer to the quote-permission question or the interviewer's "just to confirm" follow-up:
+  "yes", "sure", "it's OK", "that's fine", "go ahead", "you can use my name" (or the same in
+  Spanish: "sí", "está bien", "claro"). Anything else (no, "I'd rather not", hesitation,
+  "maybe", "I guess", "either way", "just my town", no answer, call cut off) is "anonymous",
+  and so is a yes they take back later. consent_evidence: their exact words.
 - sentiment: the resident's overall tone about the issues they raised.
 - probes: indexes of AGENT turns that were adaptive follow-ups reacting to something specific
-  the resident said (not the scripted main questions, greeting, consent question, name-and-town
-  question or goodbye), with a
+  the resident said (not the scripted main questions, greeting, consent question or its
+  confirmation, name or town questions, or goodbye), with a
   one-sentence reason naming what the resident said that triggered it."""
 
 
