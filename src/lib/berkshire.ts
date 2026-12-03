@@ -77,7 +77,6 @@ const ALIASES: Record<string, string> = {
   "mill river": "new marlborough",
   "ashley falls": "sheffield",
   "west pittsfield": "pittsfield",
-  berkshire: "lanesborough",
   "east otis": "otis",
 };
 

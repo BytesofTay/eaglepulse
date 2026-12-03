@@ -22,8 +22,10 @@ with `gemini-3.5-flash-lite` as an automatic fallback) · Vapi web and phone int
    no ("it's OK", "I guess") gets one follow-up: "Just to confirm, is that a yes to quoting
    you by first name and town?"
 4. **Name, then town, one question at a time:** "Before you go, what's your first name?"
-   (only if they agreed to be quoted), then "And what town do you live in?" If the town
-   answer is cut off ("I live in…"), the interviewer asks once more.
+   (only if they agreed to be quoted), then "And what town do you live in?" If the answer is
+   cut off ("I live in…") or names only the county ("the Berkshires"), the interviewer asks
+   once: "Sorry, which town in Berkshire County is that?" The Consent Extractor spells towns
+   as one of the county's 32 (villages like Housatonic map to their town).
 5. **Goodbye and hang up:** the interviewer says "Thank you for talking with The Berkshire
    Eagle. Goodbye." and Vapi ends the call on that word (`endCallPhrases`, sent with each
    call; "Adiós" in Spanish). Plans saved before this step get it added when a call starts.

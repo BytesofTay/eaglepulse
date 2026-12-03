@@ -32,7 +32,6 @@ seed_data.json is never modified; it is only used as demo fallback content.
 from __future__ import annotations
 
 import asyncio
-import copy
 import hmac
 import json
 import logging
@@ -516,12 +515,12 @@ CONSENT_QUESTION_ES = (
 CONSENT_CONFIRM = "Just to confirm, is that a yes to quoting you by first name and town?"
 NAME_QUESTION = "Before you go, what's your first name?"
 TOWN_QUESTION = "And what town do you live in?"
-TOWN_REPEAT = "Sorry, what town was that?"
+TOWN_REPEAT = "Sorry, which town in Berkshire County is that?"
 CLOSING_LINE = "Thank you for talking with The Berkshire Eagle. Goodbye."
 CONSENT_CONFIRM_ES = "Solo para confirmar, ¿eso es un sí a publicar sus palabras con su nombre de pila y su pueblo?"
 NAME_QUESTION_ES = "Antes de terminar, ¿cuál es su nombre de pila?"
 TOWN_QUESTION_ES = "¿Y en qué pueblo vive?"
-TOWN_REPEAT_ES = "Perdón, ¿en qué pueblo dijo?"
+TOWN_REPEAT_ES = "Perdón, ¿en qué pueblo del condado de Berkshire?"
 CLOSING_LINE_ES = "Gracias por hablar con The Berkshire Eagle. Adiós."
 # Vapi hangs up as soon as the assistant says one of these (case-insensitive). The script
 # keeps them out of everything but the closing line.
@@ -532,7 +531,7 @@ CONSENT_STEP = f"""3. Ask for quote permission: "{CONSENT_QUESTION}" A plain yes
 ENDING_STEPS = f"""4. Ask for name and town ONE question at a time, and wait for each answer:
    a. Only if they agreed to be quoted: "{NAME_QUESTION}"
    b. Then: "{TOWN_QUESTION}"
-   c. If the town answer trails off or has no town in it (for example "I live in..."), ask once: "{TOWN_REPEAT}"
+   c. If the town answer trails off, has no town in it (for example "I live in..."), or names only the county or a region ("Berkshire", "the Berkshires", "South County"), ask once: "{TOWN_REPEAT}"
    If they already told you, or would rather not say, skip that question; never push.
 5. Only after the town question is answered or declined, end the call by saying exactly: "{CLOSING_LINE}" Say "goodbye" only in this closing line: saying it hangs up the call."""
 
@@ -584,7 +583,7 @@ LANGUAGE
 - This interview is in Spanish. Speak Spanish for the whole conversation and address the resident as "usted".
 - Translate the questions above naturally, keeping their meaning and neutrality exactly.
 - Ask for quote permission in Spanish: "{CONSENT_QUESTION_ES}" To confirm an unclear answer: "{CONSENT_CONFIRM_ES}"
-- Ask for name and town in Spanish, one at a time: "{NAME_QUESTION_ES}" (only if they agreed to be quoted), then "{TOWN_QUESTION_ES}" (if the answer is cut off: "{TOWN_REPEAT_ES}")
+- Ask for name and town in Spanish, one at a time: "{NAME_QUESTION_ES}" (only if they agreed to be quoted), then "{TOWN_QUESTION_ES}" (if the answer is cut off or names only the county or a region: "{TOWN_REPEAT_ES}")
 - End by saying exactly: "{CLOSING_LINE_ES}" Say "adiós" only in this closing line: saying it hangs up the call.
 - If the resident would rather speak English, switch to English.
 - In a crisis, give 988 (press 2 for Spanish); in an emergency, 911."""
@@ -1101,6 +1100,20 @@ class CallInfoOut(BaseModel):
     probes: list[ProbeOut] = Field(description="AGENT turns that were adaptive follow-ups, not scripted questions.")
 
 
+# Berkshire County's 32 towns (same list as src/lib/berkshire.ts), for the Consent Extractor.
+BERKSHIRE_TOWNS = [
+    "Adams", "Alford", "Becket", "Cheshire", "Clarksburg", "Dalton", "Egremont", "Florida",
+    "Great Barrington", "Hancock", "Hinsdale", "Lanesborough", "Lee", "Lenox", "Monterey",
+    "Mount Washington", "New Ashford", "New Marlborough", "North Adams", "Otis", "Peru",
+    "Pittsfield", "Richmond", "Sandisfield", "Savoy", "Sheffield", "Stockbridge", "Tyringham",
+    "Washington", "West Stockbridge", "Williamstown", "Windsor",
+]
+BERKSHIRE_VILLAGES = {
+    "Housatonic": "Great Barrington", "South Egremont": "Egremont", "Lenox Dale": "Lenox",
+    "South Lee": "Lee", "Glendale": "Stockbridge", "Mill River": "New Marlborough",
+    "Ashley Falls": "Sheffield", "East Otis": "Otis",
+}
+
 EXTRACT_SYSTEM = f"""\
 You extract structured facts from an EaglePulse resident interview transcript.
 
@@ -1109,6 +1122,12 @@ You extract structured facts from an EaglePulse resident interview transcript.
 RULES
 - first_name / last_initial / town: only what the RESIDENT said about themselves. Never guess
   from context, and never use names of other people they mention. Null if not stated.
+- town: if it is one of Berkshire County's 32 towns, spell it exactly as in this list (fix
+  transcription slips like "Great Barington"): {", ".join(BERKSHIRE_TOWNS)}.
+  A village maps to its town: {", ".join(f"{v} -> {t}" for v, t in BERKSHIRE_VILLAGES.items())}.
+  If they named only the county or a region ("Berkshire", "the Berkshires", "Berkshire
+  County", "South County", "the hill towns"), town is null. A town outside the county: as
+  they said it.
 - quote_consent is "verified" ONLY if the resident agreed to being quoted by name and town,
   in answer to the quote-permission question or the interviewer's "just to confirm" follow-up:
   "yes", "sure", "it's OK", "that's fine", "go ahead", "you can use my name" (or the same in

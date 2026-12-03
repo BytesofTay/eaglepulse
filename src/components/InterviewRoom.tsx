@@ -85,8 +85,8 @@ const TOWN_Q: Record<Language, string> = {
   es: "¿Y en qué pueblo vive?",
 };
 const TOWN_REPEAT_Q: Record<Language, string> = {
-  en: "Sorry, what town was that?",
-  es: "Perdón, ¿en qué pueblo dijo?",
+  en: "Sorry, which town in Berkshire County is that?",
+  es: "Perdón, ¿en qué pueblo del condado de Berkshire?",
 };
 const CLOSING: Record<Language, string> = {
   en: "Thank you for talking with The Berkshire Eagle. Goodbye.",
@@ -117,7 +117,7 @@ LANGUAGE
 - This interview is in Spanish. Speak Spanish for the whole conversation and address the resident as "usted".
 - Translate the questions above naturally, keeping their meaning and neutrality exactly.
 - Ask for quote permission in Spanish: "${CONSENT_Q.es}" To confirm an unclear answer: "${CONSENT_CONFIRM_Q.es}"
-- Ask for name and town in Spanish, one at a time: "${NAME_Q.es}" (only if they agreed to be quoted), then "${TOWN_Q.es}" (if the answer is cut off: "${TOWN_REPEAT_Q.es}")
+- Ask for name and town in Spanish, one at a time: "${NAME_Q.es}" (only if they agreed to be quoted), then "${TOWN_Q.es}" (if the answer is cut off or names only the county or a region: "${TOWN_REPEAT_Q.es}")
 - End by saying exactly: "${CLOSING.es}" Say "adiós" only in this closing line: saying it hangs up the call.
 - If the resident would rather speak English, switch to English.
 - In a crisis, give 988 (press 2 for Spanish); in an emergency, 911.`;
@@ -143,8 +143,8 @@ const COPY = {
         You&apos;ll talk with an <strong>AI interviewer</strong>, not a person.
       </>
     ),
-    pointTime: (d: string) =>
-      `About ${d}: one question, one follow-up about why you feel that way, then your first name and town.`,
+    pointTime: (sec: number) =>
+      `${sec <= 75 ? "About a minute" : `About ${Math.round(sec / 60)} minutes`}: one question, one follow-up about why you feel that way, then your first name and town.`,
     pointRecord: "The conversation is recorded so reporters can check quotes against your own words.",
     pointChoice: "At the end, you choose: quoted by first name and town, or kept anonymous.",
     startDemo: "Start 60-second demo",
@@ -204,8 +204,8 @@ const COPY = {
         Va a hablar con un <strong>entrevistador de inteligencia artificial</strong>, no con una persona.
       </>
     ),
-    pointTime: (d: string) =>
-      `Unos ${d}: una pregunta, otra sobre por qué piensa así, y luego su nombre y su pueblo.`,
+    pointTime: (sec: number) =>
+      `${sec <= 75 ? "Más o menos un minuto" : `Unos ${Math.round(sec / 60)} minutos`}: una pregunta, otra sobre por qué piensa así, y luego su nombre y su pueblo.`,
     pointRecord: "La conversación se graba para que los periodistas puedan verificar las citas con sus propias palabras.",
     pointChoice:
       "Al final, usted decide: que publiquemos sus palabras con su nombre de pila y su pueblo, o que quede en el anonimato.",
@@ -679,7 +679,7 @@ export default function InterviewRoom({ slug, initialLang = "en" }: { slug: stri
               </h1>
               <ul className="mt-6 space-y-3 text-[15px] leading-relaxed text-ink/85">
                 <Point icon={<ShieldCheck className="size-4" />}>{t.pointAi}</Point>
-                <Point icon={<Clock className="size-4" />}>{t.pointTime(formatDuration(target))}</Point>
+                <Point icon={<Clock className="size-4" />}>{t.pointTime(target)}</Point>
                 <Point icon={<Mic className="size-4" />}>{t.pointRecord}</Point>
                 <Point icon={<UserRound className="size-4" />}>{t.pointChoice}</Point>
               </ul>
